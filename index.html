@@ -212,7 +212,7 @@ await load();go('list')}
 
 function ckApply(mode){document.querySelectorAll('.ci').forEach(c=>{c.checked=mode==='ok'?true:c.dataset.was!=='1'})}
 function ckUI(){const unp=$('#c_type').value==='1',nf=$('#c_fx2').checked;$('#c_unp').style.display=unp?'':'none';
-const lock=unp&&!nf;document.querySelectorAll('.ci').forEach(c=>{c.disabled=lock});const it=$('#c_items');if(it)it.style.opacity=lock?'.5':'1'}
+const lock=unp&&!nf;document.querySelectorAll('.ci').forEach(c=>{c.disabled=lock});const it=$('#c_items');if(it)it.style.opacity=lock?'.5':'1';const ph=$('#c_ph_label');if(ph)ph.textContent=unp?'Фото страницы журнала (можно несколько)':'Фото страницы журнала (обязательно для планового ТО)';const input=$('#c_ph');if(input)input.required=!unp}
 function ckPeriods(){const d=$('#c_date').value||today(),sel=$('#c_period'),old=sel.value,opts=monthChoices(S.checks,v.id,v.sys,d);sel.innerHTML=(opts.length>1?'<option value="">Выберите месяц ТО</option>':'')+opts.map(m=>`<option value="${m}">${mLabel(m)}</option>`).join('');if(opts.includes(old)&&sel.dataset.date===d)sel.value=old;sel.dataset.date=d;$('#c_period_wrap').style.display=$('#c_type').value==='1'?'none':''}
 function ckType(){if($('#c_type').value!=='1'){$('#c_fx1').checked=false;$('#c_fx2').checked=false}ckApply('def');ckUI();ckPeriods()}
 function ckFix(w){const a=$('#c_fx1'),b=$('#c_fx2');
@@ -238,7 +238,7 @@ ${debtBadge(o.id,v.sys)}
 <textarea id="c_com" rows="3"></textarea>
 <label>Акт</label><select id="c_act"><option value="0">Акт не подписан</option><option value="1">Акт подписан</option></select>
 <label class="chk"><input type="checkbox" id="c_journal_missing">Не заполнен журнал на объекте</label>
-<label>Фото страницы журнала (можно несколько)</label><input type="file" id="c_ph" accept="image/*" multiple>
+<label id="c_ph_label" for="c_ph">Фото страницы журнала (обязательно для планового ТО)</label><input type="file" id="c_ph" accept="image/*" multiple required>
 <label class="chk"><input type="checkbox" id="c_dact">Составить дефектную ведомость после записи</label>
 <button class="btn" onclick="saveCheck('${o.id}')">Записать проверку</button>`}
 let saving=false;
@@ -252,14 +252,17 @@ if(unp&&fx1)bad=[];
 if(unp&&fx2&&!bad.length){alert('Неисправность не устранена: отметьте, какие элементы неисправны');return}
 const com=$('#c_com').value.trim();
 if(bad.includes(OTHER)&&!com){alert('Снята отметка «Отсутствует прочая неисправность». Опишите в комментарии, что неисправно.');$('#c_com').focus();return}
-S.tech=tech;try{localStorage.setItem('pozh-tech',tech)}catch(e){}
+
 const dc=$('#c_dact').checked,date=$('#c_date').value,fs=[...$('#c_ph').files],month=unp?date.slice(0,7):$('#c_period').value;
 if(!date){alert('Укажите фактическую дату проверки');return}
 if(!unp&&(!month||!monthChoices(S.checks,oid,v.sys,date).includes(month))){alert('Выберите доступный месяц планового ТО');ckPeriods();return}
+if(!unp&&!fs.length){alert('Для планового ТО обязательно приложите фото страницы журнала. Проверка не записана.');$('#c_ph').focus();return}
+S.tech=tech;try{localStorage.setItem('pozh-tech',tech)}catch(e){}
 const missing=$('#c_journal_missing').checked,system=v.sys,actSigned=$('#c_act').value==='1';
 const si=sinfo(oid,v.sys),lifeEx=!!(si.year_in&&yearsIn(si,date)>10);
 saving=true;try{const id=uuid(),m=month,photos=[];let bp=0;
-for(const f of fs){try{photos.push(await mkPhoto(oid,id,m,f))}catch(e){bp++}}
+for(const f of fs){try{const p=await mkPhoto(oid,id,m,f);if(!p?.blob||!p?.thumb||!(p.blob.size>0)||!(p.thumb.size>0))throw Error('empty photo');photos.push(p)}catch(e){bp++}}
+if(!unp&&!photos.length){alert('Не удалось обработать фото журнала. Прикрепите исправное изображение. Проверка не записана.');$('#c_ph').focus();return}
 await enqueue({type:'check',id,row:{object_id:oid,system,date,service_month:month,journal_missing:missing,tech,tech2,bad,comment:com,act_signed:actSigned,life_exceeded:lifeEx,unplanned:unp,fixed:unp?(fx1?true:false):null},photos});
 if(dc)dNew(oid,id,system);else go('obj',oid);if(bp)alert('Проверка сохранена, но не удалось обработать фото: '+bp)}finally{saving=false}}
 
