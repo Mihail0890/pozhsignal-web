@@ -30,6 +30,7 @@ main{padding:0 16px 96px;max-width:640px;margin:0 auto}
 .mut{color:var(--mut);font-size:14px}
 .b{font-size:13px;font-weight:500;padding:3px 9px;border-radius:20px;white-space:nowrap}
 .b.ok{background:var(--okb);color:var(--ok)}.b.warn{background:var(--warnb);color:var(--warn)}.b.bad{background:var(--badb);color:var(--bad)}.b.new{background:var(--newb);color:var(--mut)}
+.card.journal-debt{border-color:var(--bad);border-left:4px solid var(--bad)}.b.journal-debt-badge{display:inline-block;white-space:normal;margin-top:4px;font-weight:600}
 input,select,textarea{width:100%;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:11px 12px;margin:4px 0 12px}
 label{font-size:14px;color:var(--mut)}
 .btn{font:inherit;font-weight:600;border:0;border-radius:8px;padding:13px 16px;background:var(--red);color:var(--redt);width:100%;margin:0 0 8px}
@@ -86,9 +87,10 @@ const plannedIn=(checks,oid,k,m,exclude)=>checks.some(c=>(!exclude||c.id!==exclu
 function priorDue(checks,oid,k,prev){const o=S.objs.find(x=>x.id===oid),freq=Number(o?.systems?.[k]);if(freq===1)return true;if(![3,12].includes(freq))return false;const last=checks.filter(c=>(c.oid||c.object_id)===oid&&(c.system||'fire')===k&&!c.unplanned&&!c._sync_error&&periodOf(c)<prev).map(periodOf).sort().pop();return !!last&&shiftMonth(last,freq)===prev}
 const monthChoices=(checks,oid,k,date)=>{const m=date.slice(0,7),prev=shiftMonth(m,-1);return priorDue(checks,oid,k,prev)&&!plannedIn(checks,oid,k,prev)?[prev,m]:[m]};
 const periodLabel=c=>periodOf(c)!==String(c.date).slice(0,7)?` · ТО за ${mLabel(periodOf(c))}`:'';
-const journalDebt=(checks,oid,k)=>checks.filter(c=>(c.oid||c.object_id)===oid&&c.system===k&&c.journal_missing===true&&!c.journal_resolved_at);
-const journalBadge=c=>c.journal_missing?`<span class="b ${c.journal_resolved_at?'ok':'warn'}">${c.journal_resolved_at?'Журнал заполнен позднее':c._journal_resolve_pending?'Не заполнен журнал на объекте — подтверждение ожидает отправки':'Не заполнен журнал на объекте'}</span>`:'';
-const debtBadge=(oid,k)=>journalDebt(S.checks,oid,k).length?'<span class="b warn">Журнал не заполнен</span>':'';
+const hasJournalDebt=c=>c.journal_missing===true&&!c.journal_resolved_at;
+const journalDebt=(checks,oid,k)=>checks.filter(c=>(c.oid||c.object_id)===oid&&c.system===k&&hasJournalDebt(c));
+const journalBadge=c=>c.journal_missing?`<span class="b ${c.journal_resolved_at?'ok':'bad journal-debt-badge'}">${c.journal_resolved_at?'Журнал заполнен позднее':c._journal_resolve_pending?'Не заполнен журнал на объекте — подтверждение ожидает отправки':'Не заполнен журнал на объекте'}</span>`:'';
+const debtBadge=(oid,k)=>journalDebt(S.checks,oid,k).length?'<span class="b bad journal-debt-badge">Журнал не заполнен</span>':'';
 const journalBtn=c=>c.journal_missing&&!c.journal_resolved_at&&!c._pending&&!c._journal_resolve_pending?`<button class="btn s" style="margin:8px 0 0;padding:9px" onclick="event.stopPropagation();resolveJournal('${c.id}')">Отметить: журнал заполнен</button>`:'';
 async function resolveJournal(id){const c=S.checks.find(x=>x.id===id);if(!c||!c.journal_missing||c.journal_resolved_at||c._pending||OB.some(x=>x.type==='journal_resolve'&&x.id===id))return;if(c.edit_revision==null){alert('Обновите данные проверки после миграции базы');return}if(!confirm('Подтвердите, что запись в журнале на объекте действительно заполнена.'))return;await enqueue({type:'journal_resolve',id,revision:c.edit_revision})}
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -108,7 +110,7 @@ const q=v.q.trim().toLowerCase(),m=sortOf('list');
 const a=S.objs.filter(o=>o.systems&&o.systems[v.sys]&&((o.customer||'')+' '+o.name+' '+o.addr).toLowerCase().includes(q));
 if(!S.objs.length)return '<div class="empty">'+(DB?(ADMIN?'Объектов пока нет.<br>Добавьте первый кнопкой «+ Новый объект».':'Объектов пока нет. Их добавляет администратор.'):STATUS)+'</div>';
 if(!a.length)return '<div class="empty">'+(q?'Ничего не найдено':'К этой системе пока не привязан ни один объект'+(ADMIN?'.<br>Отметьте её в карточке объекта: «Изменить объект».':'.'))+'</div>';
-const card=(o,withC)=>{const s=st(o);return `<button class="card" onclick="go('obj','${o.id}')">${withC&&!nameIsCust(o)?`<div class="mut" style="font-weight:600">${esc(o.customer||'Без заказчика')}</div>`:''}<div class="row"><b>${esc(o.name)}</b><span class="b ${s[0]}">${s[1]}</span></div><div class="mut">${esc(o.addr)}</div>${debtBadge(o.id,v.sys)}</button>`};
+const card=(o,withC)=>{const s=st(o);return `<button class="card${journalDebt(S.checks,o.id,v.sys).length?' journal-debt':''}" onclick="go('obj','${o.id}')">${withC&&!nameIsCust(o)?`<div class="mut" style="font-weight:600">${esc(o.customer||'Без заказчика')}</div>`:''}<div class="row"><b>${esc(o.name)}</b><span class="b ${s[0]}">${s[1]}</span></div><div class="mut">${esc(o.addr)}</div>${debtBadge(o.id,v.sys)}</button>`};
 if(m==='date')return a.sort((x,y)=>st(x)[2]-st(y)[2]||oLab(x).localeCompare(oLab(y))).map(o=>card(o,true)).join('');
 const g={},NO='Без заказчика';a.forEach(o=>(g[o.customer||NO]=g[o.customer||NO]||[]).push(o));
 const ks=Object.keys(g).sort((x,y)=>(x===NO)-(y===NO)||x.localeCompare(y));
@@ -197,13 +199,13 @@ ${contactsHtml(o)}${o._contact_pending?`<div class="mut">${o._contact_error?'И�
 <div style="margin:4px 0"><a href="#" onclick="go('contact','${o.id}');return false" style="color:var(--red)">${o.contact||o.phone||extraContacts(o).length?'Изменить контактные лица':'Добавить контактное лицо'}</a></div>
 <div class="mut">Периодичность ТО: ${PER[o.systems&&o.systems[v.sys]]||''}</div>
 ${o.notes?`<p class="mut">${esc(o.notes)}</p>`:''}</div>
-${openFaultHtml(o)}${journalDebt(S.checks,o.id,v.sys).length?`<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">Не заполнен журнал на объекте</b><div class="mut">Проверки: ${journalDebt(S.checks,o.id,v.sys).map(c=>fmt(c.date)).join(", ")}. Отметьте заполнение в истории соответствующей проверки.</div></div>`:""}${sinfoHtml(o)}
+${openFaultHtml(o)}${journalDebt(S.checks,o.id,v.sys).length?`<div class="card journal-debt"><b style="color:var(--bad)">Не заполнен журнал на объекте</b><div class="mut">Проверки: ${journalDebt(S.checks,o.id,v.sys).map(c=>fmt(c.date)).join(", ")}. Отметьте заполнение в истории соответствующей проверки.</div></div>`:""}${sinfoHtml(o)}
 <button class="btn" onclick="go('check','${o.id}')">Провести проверку: ${SYS[v.sys].s}</button>
 <button class="btn s" onclick="dNew('${o.id}')">Составить дефектную ведомость</button>
 ${ADMIN?`<button class="btn s" onclick="go('form','${o.id}')">Изменить объект</button><button class="btn s" onclick="newFor('${o.id}')">Добавить ещё объект этого заказчика</button>`:''}
 ${photosHtml(o)}
 ${dactsHtml(o.id)}<h3>История проверок</h3>
-${h.length?h.map(c=>`<div class="card"><div class="row"><b>${fmt(c.date)}${periodLabel(c)}</b><span class="b ${c.bad.length?'bad':'ok'}">${c.bad.length?'Замечания':'Исправна'}</span></div><div class="mut">${techs(c)}</div><div style="margin:4px 0">${unpB(c)}${actBadge(c)}${journalBadge(c)}${c.life_exceeded?' '+lifeB:''}${c._sync_error?' <span class="b bad">Ошибка отправки — откройте очередь</span>':c._pending?' <span class="b new">Не отправлено</span>':''}</div>${c.bad.length?`<p>${c.bad.map(esc).join('; ')}</p>`:''}${c.comment?`<p class="mut">${esc(c.comment)}</p>`:''}${chkPhotos(c)}${actBtn(c)}${journalBtn(c)}<button class="btn s" style="margin:8px 0 0;padding:9px" onclick="dNew('${o.id}','${c.id}')">Составить дефектную ведомость</button>${editBtn(c)}${delBtn(c)}</div>`).join(''):'<div class="empty">Проверок ещё не было</div>'}
+${h.length?h.map(c=>`<div class="card${hasJournalDebt(c)?' journal-debt':''}"><div class="row"><b>${fmt(c.date)}${periodLabel(c)}</b><span class="b ${c.bad.length?'bad':'ok'}">${c.bad.length?'Замечания':'Исправна'}</span></div><div class="mut">${techs(c)}</div><div style="margin:4px 0">${unpB(c)}${actBadge(c)}${journalBadge(c)}${c.life_exceeded?' '+lifeB:''}${c._sync_error?' <span class="b bad">Ошибка отправки — откройте очередь</span>':c._pending?' <span class="b new">Не отправлено</span>':''}</div>${c.bad.length?`<p>${c.bad.map(esc).join('; ')}</p>`:''}${c.comment?`<p class="mut">${esc(c.comment)}</p>`:''}${chkPhotos(c)}${actBtn(c)}${journalBtn(c)}<button class="btn s" style="margin:8px 0 0;padding:9px" onclick="dNew('${o.id}','${c.id}')">Составить дефектную ведомость</button>${editBtn(c)}${delBtn(c)}</div>`).join(''):'<div class="empty">Проверок ещё не было</div>'}
 ${ADMIN?`<button class="btn d" onclick="delObj('${o.id}')">Удалить объект</button>`:''}`}
 async function delObj(id){if(!DB||!ADMIN||!needOnline()||!confirm('Удалить объект и всю историю проверок?'))return;
 const ps=S.photos.filter(p=>p.object_id===id).flatMap(p=>[p.path,tp(p.path)]);if(ps.length)await sb.storage.from('journal').remove(ps);
@@ -212,7 +214,7 @@ await load();go('list')}
 
 function ckApply(mode){document.querySelectorAll('.ci').forEach(c=>{c.checked=mode==='ok'?true:c.dataset.was!=='1'})}
 function ckUI(){const unp=$('#c_type').value==='1',nf=$('#c_fx2').checked;$('#c_unp').style.display=unp?'':'none';
-const lock=unp&&!nf;document.querySelectorAll('.ci').forEach(c=>{c.disabled=lock});const it=$('#c_items');if(it)it.style.opacity=lock?'.5':'1';const ph=$('#c_ph_label');if(ph)ph.textContent=unp?'Фото страницы журнала (можно несколько)':'Фото страницы журнала (обязательно для планового ТО)';const input=$('#c_ph');if(input)input.required=!unp}
+const lock=unp&&!nf;document.querySelectorAll('.ci').forEach(c=>{c.disabled=lock});const it=$('#c_items');if(it)it.style.opacity=lock?'.5':'1';const missing=!!$('#c_journal_missing')?.checked,required=!unp&&!missing;const ph=$('#c_ph_label');if(ph)ph.textContent=required?'Фото страницы журнала (обязательно для планового ТО)':missing?'Фото страницы журнала (необязательно: журнал не заполнен)':'Фото страницы журнала (можно несколько)';const input=$('#c_ph');if(input)input.required=required}
 function ckPeriods(){const d=$('#c_date').value||today(),sel=$('#c_period'),old=sel.value,opts=monthChoices(S.checks,v.id,v.sys,d);sel.innerHTML=(opts.length>1?'<option value="">Выберите месяц ТО</option>':'')+opts.map(m=>`<option value="${m}">${mLabel(m)}</option>`).join('');if(opts.includes(old)&&sel.dataset.date===d)sel.value=old;sel.dataset.date=d;$('#c_period_wrap').style.display=$('#c_type').value==='1'?'none':''}
 function ckType(){if($('#c_type').value!=='1'){$('#c_fx1').checked=false;$('#c_fx2').checked=false}ckApply('def');ckUI();ckPeriods()}
 function ckFix(w){const a=$('#c_fx1'),b=$('#c_fx2');
@@ -237,7 +239,7 @@ ${debtBadge(o.id,v.sys)}
 <label style="margin-top:8px;display:block">Комментарий (обязателен, если снята отметка «прочая неисправность»)</label>
 <textarea id="c_com" rows="3"></textarea>
 <label>Акт</label><select id="c_act"><option value="0">Акт не подписан</option><option value="1">Акт подписан</option></select>
-<label class="chk"><input type="checkbox" id="c_journal_missing">Не заполнен журнал на объекте</label>
+<label class="chk"><input type="checkbox" id="c_journal_missing" onchange="ckUI()">Не заполнен журнал на объекте</label>
 <label id="c_ph_label" for="c_ph">Фото страницы журнала (обязательно для планового ТО)</label><input type="file" id="c_ph" accept="image/*" multiple required>
 <label class="chk"><input type="checkbox" id="c_dact">Составить дефектную ведомость после записи</label>
 <button class="btn" onclick="saveCheck('${o.id}')">Записать проверку</button>`}
@@ -256,13 +258,14 @@ if(bad.includes(OTHER)&&!com){alert('Снята отметка «Отсутст�
 const dc=$('#c_dact').checked,date=$('#c_date').value,fs=[...$('#c_ph').files],month=unp?date.slice(0,7):$('#c_period').value;
 if(!date){alert('Укажите фактическую дату проверки');return}
 if(!unp&&(!month||!monthChoices(S.checks,oid,v.sys,date).includes(month))){alert('Выберите доступный месяц планового ТО');ckPeriods();return}
-if(!unp&&!fs.length){alert('Для планового ТО обязательно приложите фото страницы журнала. Проверка не записана.');$('#c_ph').focus();return}
+const missing=$('#c_journal_missing').checked,requiresPhoto=!unp&&!missing;
+if(requiresPhoto&&!fs.length){alert('Для планового ТО обязательно приложите фото страницы журнала. Проверка не записана.');$('#c_ph').focus();return}
 S.tech=tech;try{localStorage.setItem('pozh-tech',tech)}catch(e){}
-const missing=$('#c_journal_missing').checked,system=v.sys,actSigned=$('#c_act').value==='1';
+const system=v.sys,actSigned=$('#c_act').value==='1';
 const si=sinfo(oid,v.sys),lifeEx=!!(si.year_in&&yearsIn(si,date)>10);
 saving=true;try{const id=uuid(),m=month,photos=[];let bp=0;
 for(const f of fs){try{const p=await mkPhoto(oid,id,m,f);if(!p?.blob||!p?.thumb||!(p.blob.size>0)||!(p.thumb.size>0))throw Error('empty photo');photos.push(p)}catch(e){bp++}}
-if(!unp&&!photos.length){alert('Не удалось обработать фото журнала. Прикрепите исправное изображение. Проверка не записана.');$('#c_ph').focus();return}
+if(requiresPhoto&&!photos.length){alert('Не удалось обработать фото журнала. Прикрепите исправное изображение. Проверка не записана.');$('#c_ph').focus();return}
 await enqueue({type:'check',id,row:{object_id:oid,system,date,service_month:month,journal_missing:missing,tech,tech2,bad,comment:com,act_signed:actSigned,life_exceeded:lifeEx,unplanned:unp,fixed:unp?(fx1?true:false):null},photos});
 if(dc)dNew(oid,id,system);else go('obj',oid);if(bp)alert('Проверка сохранена, но не удалось обработать фото: '+bp)}finally{saving=false}}
 
@@ -271,7 +274,7 @@ const a=S.checks.filter(c=>c.system===v.sys&&(!v.m||periodOf(c)===v.m)).sort((x,
 const tb=tabsHtml()+sortBar('journal')+'<label>Месяц</label>'+monthSel('m',v.m||'',true);
 const adm=ADMIN?`<button class="btn d" onclick="go('cleanup')">Очистка журнала: удалить проверки и фото за период…</button>`:'';
 if(!a.length)return tb+'<div class="empty">Нет проверок за выбранный период</div>'+adm;
-return tb+a.map(c=>{const o=S.objs.find(x=>x.id===c.oid)||{name:'(удалён)'};return `<div class="card" style="cursor:pointer" onclick="go('obj','${c.oid}')"><div class="row"><b>${esc(oLab(o))}</b><span class="b ${c.bad.length?'bad':'ok'}">${c.bad.length?'Замечания':'Исправна'}</span></div><div class="mut">${fmt(c.date)}${periodLabel(c)} · ${techs(c)}</div>${c.bad.length?`<div style="margin-top:4px">${c.bad.map(esc).join('; ')}</div>`:''}${c.comment?`<div class="mut" style="margin-top:4px">Комментарий: ${esc(c.comment)}</div>`:''}<div style="margin-top:4px">${unpB(c)}${actBadge(c)}${journalBadge(c)}${c.life_exceeded?' '+lifeB:''}${c._sync_error?' <span class="b bad">Ошибка отправки — откройте очередь</span>':c._pending?' <span class="b new">Не отправлено</span>':''}</div>${journalBtn(c)}${editBtn(c)}${delBtn(c)}</div>`}).join('')+
+return tb+a.map(c=>{const o=S.objs.find(x=>x.id===c.oid)||{name:'(удалён)'};return `<div class="card${hasJournalDebt(c)?' journal-debt':''}" style="cursor:pointer" onclick="go('obj','${c.oid}')"><div class="row"><b>${esc(oLab(o))}</b><span class="b ${c.bad.length?'bad':'ok'}">${c.bad.length?'Замечания':'Исправна'}</span></div><div class="mut">${fmt(c.date)}${periodLabel(c)} · ${techs(c)}</div>${c.bad.length?`<div style="margin-top:4px">${c.bad.map(esc).join('; ')}</div>`:''}${c.comment?`<div class="mut" style="margin-top:4px">Комментарий: ${esc(c.comment)}</div>`:''}<div style="margin-top:4px">${unpB(c)}${actBadge(c)}${journalBadge(c)}${c.life_exceeded?' '+lifeB:''}${c._sync_error?' <span class="b bad">Ошибка отправки — откройте очередь</span>':c._pending?' <span class="b new">Не отправлено</span>':''}</div>${journalBtn(c)}${editBtn(c)}${delBtn(c)}</div>`}).join('')+
 `<button class="btn s" onclick="exportCsv()">Скопировать журнал за выбранный период (все системы) в CSV</button>`+adm}
 function exportCsv(){
 const q=s=>'"'+String(s==null?'':s).replace(/"/g,'""')+'"';
@@ -428,7 +431,7 @@ rows.sort(tableCmp);
 const todo=rows.filter(r=>!r.done),shown=only?rows.filter(r=>!r.done||journalDebt(S.checks,r.o.id,r.k).length):rows;
 let h=repTabs()+sortBar('table')+'<label>Месяц</label>'+monthSel('tm',m,false)+`<label>Система</label><select onchange="v.ts=this.value;render()"><option value="">Все системы</option>${Object.keys(SYS).map(k=>`<option value="${k}" ${sf===k?'selected':''}>${SYS[k].s}</option>`).join('')}</select>`+
 `<label class="chk"><input type="checkbox" ${only?'checked':''} onchange="v.to=this.checked;render()">Только непроверенные или с незаполненным журналом</label>`+
-`<div class="mut" style="margin:0 0 8px">Не проверено в этом месяце: ${todo.length} из ${rows.length}. Жёлтым — не проверено или не заполнен журнал</div>`;
+`<div class="mut" style="margin:0 0 8px">Не проверено в этом месяце: ${todo.length} из ${rows.length}. Жёлтым — не проверено или не заполнен журнал; красная отметка — журнал не заполнен</div>`;
 if(!shown.length)return h+'<div class="empty">Нет объектов для показа</div>';
 return h+`<div style="overflow-x:auto"><table class="tb"><tr><th>Объект</th><th>Система</th><th>Дата проверки</th></tr>${shown.map((r,ix)=>`<tr class="${r.done&&!journalDebt(S.checks,r.o.id,r.k).length?'':'y'}" onclick="v.sys='${r.k}';go('obj','${r.o.id}')"><td>${esc(oLab(r.o))}</td><td>${sysS(r.k)}${debtBadge(r.o.id,r.k)}</td><td>${r.done?fmt(r.last.date)+periodLabel(r.last):`<span class="mut">${r.last?fmt(r.last.date)+periodLabel(r.last)+' (ранее)':'не проверялся'}</span>`}</td></tr>`).join('')}</table></div>`}
 function impBuild(rows){const H=(rows[0]||[]).map(x=>String(x).trim().toLowerCase()),ix=k=>H.findIndex(h=>h.includes(k));
