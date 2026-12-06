@@ -50,6 +50,7 @@ nav button.on{color:var(--red);font-weight:600}
 .toast{position:fixed;left:12px;right:12px;top:calc(8px + env(safe-area-inset-top,0px));z-index:10;background:var(--ink);color:var(--bg);padding:12px 14px;border-radius:10px;font-size:14px}
 #role{max-width:55vw;text-align:right}
 .sel{border:2px solid var(--red)!important}
+.b{display:inline-block;white-space:normal;max-width:100%;margin:1px 0}.row>.b{flex-shrink:0;max-width:48%}
 </style>
 </head>
 <body>
@@ -78,14 +79,26 @@ voice:{n:'ТО системы речевого оповещения (антит�
 const PER={1:'Ежемесячно',3:'Раз в квартал',12:'Раз в год'};
 const fmt=d=>new Date(d).toLocaleDateString('ru-RU');
 const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const periodOf=c=>c.service_month||String(c.date||'').slice(0,7);
+function shiftMonth(m,n){const [y,mo]=m.split('-').map(Number),d=new Date(y,mo-1+n,1,12);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')}
+const plannedIn=(checks,oid,k,m,exclude)=>checks.some(c=>(!exclude||c.id!==exclude)&&(c.oid||c.object_id)===oid&&(c.system||'fire')===k&&!c.unplanned&&!c._sync_error&&periodOf(c)===m);
+// For non-monthly service, a missed prior month is known only from an established schedule.
+function priorDue(checks,oid,k,prev){const o=S.objs.find(x=>x.id===oid),freq=Number(o?.systems?.[k]);if(freq===1)return true;if(![3,12].includes(freq))return false;const last=checks.filter(c=>(c.oid||c.object_id)===oid&&(c.system||'fire')===k&&!c.unplanned&&!c._sync_error&&periodOf(c)<prev).map(periodOf).sort().pop();return !!last&&shiftMonth(last,freq)===prev}
+const monthChoices=(checks,oid,k,date)=>{const m=date.slice(0,7),prev=shiftMonth(m,-1);return priorDue(checks,oid,k,prev)&&!plannedIn(checks,oid,k,prev)?[prev,m]:[m]};
+const periodLabel=c=>periodOf(c)!==String(c.date).slice(0,7)?` · ТО за ${mLabel(periodOf(c))}`:'';
+const journalDebt=(checks,oid,k)=>checks.filter(c=>(c.oid||c.object_id)===oid&&c.system===k&&c.journal_missing===true&&!c.journal_resolved_at);
+const journalBadge=c=>c.journal_missing?`<span class="b ${c.journal_resolved_at?'ok':'warn'}">${c.journal_resolved_at?'Журнал заполнен позднее':c._journal_resolve_pending?'Не заполнен журнал на объекте — подтверждение ожидает отправки':'Не заполнен журнал на объекте'}</span>`:'';
+const debtBadge=(oid,k)=>journalDebt(S.checks,oid,k).length?'<span class="b warn">Журнал не заполнен</span>':'';
+const journalBtn=c=>c.journal_missing&&!c.journal_resolved_at&&!c._pending&&!c._journal_resolve_pending?`<button class="btn s" style="margin:8px 0 0;padding:9px" onclick="event.stopPropagation();resolveJournal('${c.id}')">Отметить: журнал заполнен</button>`:'';
+async function resolveJournal(id){const c=S.checks.find(x=>x.id===id);if(!c||!c.journal_missing||c.journal_resolved_at||c._pending||OB.some(x=>x.type==='journal_resolve'&&x.id===id))return;if(c.edit_revision==null){alert('Обновите данные проверки после миграции базы');return}if(!confirm('Подтвердите, что запись в журнале на объекте действительно заполнена.'))return;await enqueue({type:'journal_resolve',id,revision:c.edit_revision})}
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 let v={t:'list',id:null,q:'',sys:'fire'};
 const histAll=(id,k)=>S.checks.filter(c=>c.oid===id&&c.system===(k||v.sys)).sort((a,b)=>b.date.localeCompare(a.date));
 const hist=(id,k)=>S.checks.filter(c=>c.oid===id&&c.system===(k||v.sys)&&!c.unplanned).sort((a,b)=>b.date.localeCompare(a.date));
-function dueDate(o){const l=hist(o.id)[0];if(!l)return null;const d=new Date(String(l.date).slice(0,10)+'T12:00:00'),day=d.getDate();d.setDate(1);d.setMonth(d.getMonth()+Number((o.systems||{})[v.sys]||3));d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));return d}
+function dueDate(o){const l=hist(o.id).filter(c=>!c._sync_error).sort((a,b)=>periodOf(b).localeCompare(periodOf(a))||b.date.localeCompare(a.date))[0];if(!l)return null;const m=periodOf(l),[yy,mm]=m.split('-').map(Number),actualDay=Number(l.date.slice(8,10)),d=new Date(yy,mm-1,Math.min(actualDay,new Date(yy,mm,0).getDate()),12),day=d.getDate();d.setDate(1);d.setMonth(d.getMonth()+Number((o.systems||{})[v.sys]||3));d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));return d}
 function st(o){const d=dueDate(o);if(!d)return['new','Не проверен',-1e9];const n=Math.ceil((d-new Date())/864e5);
 if(n<0)return['bad','Просрочено '+(-n)+' дн.',n];if(n<=14)return['warn','Через '+n+' дн.',n];return['ok','До '+fmt(d),n]}
-function go(t,id){v.t=t;v.id=id||null;if(t==='notes'){v.prevSeen=getSeen();markSeen()}if(t==='reqform')REQ_OBJ='';window.scrollTo(0,0);render()}
+function go(t,id){v.t=t;v.id=id||null;if(t==='notes'){v.prevSeen=getSeen();markSeen()}if(t==='reqform')REQ_OBJ='';if(t==='contact'){const o=S.objs.find(x=>x.id===id);v.contactExpected=o?contactSnapshot(o):null}if(t==='sinfo')v.siExpected=systemSnapshot(sinfo(id,v.sys));if(t==='form')v.formExpected=id?contactSnapshot(S.objs.find(x=>x.id===id)||{}):null;window.scrollTo(0,0);render()}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{if(b.dataset.t==='form'){v.id=null;v.pre=null}go(b.dataset.t,null)});
 
 function tabsHtml(){return `<div class="tabs">${Object.keys(SYS).map(k=>`<button class="${k===v.sys?'on':''}" onclick="setSys('${k}')">${SYS[k].s}</button>`).join('')}</div>`}
@@ -95,7 +108,7 @@ const q=v.q.trim().toLowerCase(),m=sortOf('list');
 const a=S.objs.filter(o=>o.systems&&o.systems[v.sys]&&((o.customer||'')+' '+o.name+' '+o.addr).toLowerCase().includes(q));
 if(!S.objs.length)return '<div class="empty">'+(DB?(ADMIN?'Объектов пока нет.<br>Добавьте первый кнопкой «+ Новый объект».':'Объектов пока нет. Их добавляет администратор.'):STATUS)+'</div>';
 if(!a.length)return '<div class="empty">'+(q?'Ничего не найдено':'К этой системе пока не привязан ни один объект'+(ADMIN?'.<br>Отметьте её в карточке объекта: «Изменить объект».':'.'))+'</div>';
-const card=(o,withC)=>{const s=st(o);return `<button class="card" onclick="go('obj','${o.id}')">${withC&&!nameIsCust(o)?`<div class="mut" style="font-weight:600">${esc(o.customer||'Без заказчика')}</div>`:''}<div class="row"><b>${esc(o.name)}</b><span class="b ${s[0]}">${s[1]}</span></div><div class="mut">${esc(o.addr)}</div></button>`};
+const card=(o,withC)=>{const s=st(o);return `<button class="card" onclick="go('obj','${o.id}')">${withC&&!nameIsCust(o)?`<div class="mut" style="font-weight:600">${esc(o.customer||'Без заказчика')}</div>`:''}<div class="row"><b>${esc(o.name)}</b><span class="b ${s[0]}">${s[1]}</span></div><div class="mut">${esc(o.addr)}</div>${debtBadge(o.id,v.sys)}</button>`};
 if(m==='date')return a.sort((x,y)=>st(x)[2]-st(y)[2]||oLab(x).localeCompare(oLab(y))).map(o=>card(o,true)).join('');
 const g={},NO='Без заказчика';a.forEach(o=>(g[o.customer||NO]=g[o.customer||NO]||[]).push(o));
 const ks=Object.keys(g).sort((x,y)=>(x===NO)-(y===NO)||x.localeCompare(y));
@@ -109,41 +122,53 @@ const actBadge=c=>`<span class="b ${c.act_signed?'ok':'bad'}">${c.act_signed?'А
 const actBtn=c=>c.act_signed?'':`<button class="btn s" style="margin:8px 0 0;padding:9px" onclick="setAct('${c.id}',true)">Отметить: акт подписан</button>`;
 const lifeB='<span class="b warn">Превышен предельный срок службы</span>';
 const techList=()=>[...new Set(S.checks.flatMap(c=>[c.tech,c.tech2]).filter(Boolean))];
-function monthsList(sel){const a=new Set(S.checks.map(c=>c.date.slice(0,7)));a.add(today().slice(0,7));if(sel)a.add(sel);return [...a].sort().reverse()}
+function monthsList(sel){const a=new Set(S.checks.map(c=>periodOf(c)));a.add(today().slice(0,7));a.add(shiftMonth(today().slice(0,7),-1));if(sel)a.add(sel);return [...a].sort().reverse()}
 function monthSel(key,val,all){return `<select onchange="v['${key}']=this.value;render()">${all?'<option value="">Все месяцы</option>':''}${monthsList(val).map(m=>`<option value="${m}" ${m===val?'selected':''}>${mLabel(m)}</option>`).join('')}</select>`}
 async function setAct(id,val){await enqueue({type:'act',id,val})}
 const stripCust=(n,c)=>{n=String(n==null?'':n);c=c?String(c).trim():'';if(!c)return n;const p=c+' · ';let i=0;while(n.startsWith(p)&&n.length>p.length&&i++<10)n=n.slice(p.length).trim();return n};
 const nameIsCust=o=>!!(o.customer&&String(o.customer).trim().toLowerCase()===String(o.name).trim().toLowerCase());
 const oLab=o=>(o.customer&&!nameIsCust(o)?o.customer+' · ':'')+o.name;
 const EQ={fire:[['ps','ПС'],['soue','СОУЭ'],['spi','СПИ']]};
+const eqCovers=(covers,k)=>Object.entries(covers||{}).filter(([a,list])=>a!==k&&Array.isArray(list)&&list.includes(k)).map(([a])=>a.toUpperCase());
+const systemSnapshot=i=>i.object_id?{project_no:i.project_no??null,year_in:i.year_in??null,equipment:i.equipment||{},equipment_covers:i.equipment_covers||{}}:null;
 const eqRows=k=>EQ[k]||[['main','']];
 const eqL=(k,x)=>k==='fire'?['Тип оборудования '+x,'Количество единиц ('+x+')']:['Тип и модель оборудования','Количество единиц оборудования'];
 const sinfo=(oid,k)=>S.sinfo.find(x=>x.object_id===oid&&x.system===k)||{};
-function sinfoHtml(o){const i=sinfo(o.id,v.sys),eq=i.equipment||{},y=yearsIn(i);
+function sinfoHtml(o){const i=sinfo(o.id,v.sys),eq=i.equipment||{},covers=i.equipment_covers||{},y=yearsIn(i);
 return `<div class="card"><div class="row"><b>Данные системы</b><button class="back" style="padding:0" onclick="go('sinfo','${o.id}')">Изменить</button></div>
 <div class="mut">Проектная документация: ${i.project_no?'№ '+esc(i.project_no):'не указана'}</div>
 <div class="mut">Введена в эксплуатацию: ${i.year_in?i.year_in+' г. ('+y+' лет)':'не указано'}</div>
 ${y>10?`<div style="margin:6px 0">${lifeB}</div>`:''}
-${eqRows(v.sys).map(([k,x])=>{const e=eq[k]||{},L=eqL(v.sys,x);return `<div class="mut">${L[0]}: ${e.type?esc(e.type):'не указан'}. ${L[1]}: ${e.qty?esc(e.qty):'не указано'}</div>`}).join('')}</div>`}
-function vSinfo(){const o=S.objs.find(x=>x.id===v.id),i=sinfo(o.id,v.sys),eq=i.equipment||{};
+${eqRows(v.sys).map(([k,x])=>{const e=eq[k]||{},L=eqL(v.sys,x);const covered=eqCovers(covers,k);return `<div class="mut">${L[0]}: ${e.type?esc(e.type):(covered.length?'совмещено с '+covered.join(', '):'не указан')}. ${L[1]}: ${e.qty?esc(e.qty):(covered.length?'учтено в совмещённом приборе':'не указано')}${Array.isArray(covers[k])&&covers[k].length?' · Совмещает: '+covers[k].map(x=>esc(x.toUpperCase())).join(', '):''}</div>`}).join('')}</div>`}
+function coverHints(){const checked=[...document.querySelectorAll('.si_cover:checked')];document.querySelectorAll('.si_hint').forEach(e=>{const names=checked.filter(x=>x.dataset.cover===e.dataset.k).map(x=>(EQ.fire.find(a=>a[0]===x.dataset.k)||[])[1]);e.textContent=names.length?'Функции учтены в '+names.join(', ')+'. Заполняйте эту строку только при наличии отдельного прибора.':''})}
+function vSinfo(){const o=S.objs.find(x=>x.id===v.id),i=sinfo(o.id,v.sys),eq=i.equipment||{},covers=i.equipment_covers||{};
 return `<button class="back" onclick="go('obj','${o.id}')">‹ ${esc(oLab(o))}</button><div class="mut" style="margin:0 0 8px">${SYS[v.sys].n}</div>
 <label>№ проектной документации</label><input id="si_pno" value="${esc(i.project_no)}">
 <label>Год ввода в эксплуатацию</label><input id="si_year" value="${esc(i.year_in)}" inputmode="numeric" maxlength="4" placeholder="Например, 2012">
-${eqRows(v.sys).map(([k,x])=>{const e=eq[k]||{},L=eqL(v.sys,x);return `<label>${L[0]}</label><input class="si_t" data-k="${k}" value="${esc(e.type)}"><label>${L[1]}</label><input class="si_q" data-k="${k}" value="${esc(e.qty)}" inputmode="numeric">`}).join('')}
+${eqRows(v.sys).map(([k,x])=>{const e=eq[k]||{},L=eqL(v.sys,x);return `<label>${L[0]}</label><input class="si_t" data-k="${k}" value="${esc(e.type)}"><label>${L[1]}</label><input class="si_q" data-k="${k}" value="${esc(e.qty)}" inputmode="numeric">${v.sys==='fire'?`<div class="mut">Этот прибор также выполняет функции:</div>${eqRows('fire').filter(([a])=>a!==k).map(([a,n])=>`<label class="chk"><input class="si_cover" type="checkbox" data-k="${k}" data-cover="${a}" onchange="coverHints()" ${Array.isArray(covers[k])&&covers[k].includes(a)?'checked':''}>${n}</label>`).join('')}<div class="mut si_hint" data-k="${k}">${eqCovers(covers,k).length?'Функции учтены в другом приборе. Заполняйте только при наличии отдельного прибора.':''}</div>`:''}`}).join('')}
 <button class="btn" onclick="saveSinfo('${o.id}')">Сохранить</button>`}
+function equipmentError(eq,covers,old={}){if(Object.entries(eq).some(([k,e])=>e.qty!==''&&e.qty!=null&&(String(e.qty)!==String(old[k]?.qty)||(covers[k]||[]).length)&&(!/^\d+$/.test(String(e.qty))||!Number.isSafeInteger(Number(e.qty))||Number(e.qty)<0)))return 'Количество оборудования должно быть целым неотрицательным числом';for(const [k,roles] of Object.entries(covers)){if(!Array.isArray(roles)||roles.some(r=>r===k||!['ps','soue','spi'].includes(r)))return 'Некорректное совмещение функций';if(roles.length&&(!eq[k]?.type||!(Number(eq[k]?.qty)>0)))return 'Для совмещённого прибора укажите тип и положительное количество';}const visit=(k,path)=>path.includes(k)||((covers[k]||[]).some(r=>visit(r,[...path,k])));if(Object.keys(covers).some(k=>visit(k,[])))return 'Нельзя указывать взаимное или циклическое совмещение приборов';return ''}
 async function saveSinfo(oid){const y=$('#si_year').value.trim(),yr=y?Number(y):null;
 if(yr!==null&&!(yr>=1950&&yr<=new Date().getFullYear())){alert('Год ввода: четыре цифры, например 2012');return}
-const equipment={};document.querySelectorAll('.si_t').forEach(e=>{equipment[e.dataset.k]={type:e.value.trim(),qty:''}});document.querySelectorAll('.si_q').forEach(e=>{equipment[e.dataset.k].qty=e.value.trim()});
-await enqueue({type:'sinfo',row:{object_id:oid,system:v.sys,project_no:$('#si_pno').value.trim(),year_in:yr,equipment,updated_at:new Date().toISOString()}});go('obj',oid)}
+const old=v.siExpected?.equipment||{},equipment=Object.assign({},old),covers=v.sys==='fire'?{ps:[],soue:[],spi:[]}:v.siExpected?.equipment_covers||{};document.querySelectorAll('.si_t').forEach(e=>{equipment[e.dataset.k]=Object.assign({},old[e.dataset.k],{type:e.value.trim(),qty:''})});document.querySelectorAll('.si_q').forEach(e=>{equipment[e.dataset.k].qty=e.value.trim()});document.querySelectorAll('.si_cover:checked').forEach(e=>covers[e.dataset.k].push(e.dataset.cover));const ee=equipmentError(equipment,covers,old);if(ee){alert(ee);return}
+await enqueue({type:'sinfo12',expected:v.siExpected,row:{object_id:oid,system:v.sys,project_no:$('#si_pno').value.trim(),year_in:yr,equipment,equipment_covers:covers,updated_at:new Date().toISOString()}});go('obj',oid)}
+const extraContacts=o=>Array.isArray(o.extra_contacts)?o.extra_contacts:[];
+function contactRow(c={}){return `<div class="card extra-contact"><label>Дополнительное контактное лицо (ФИО, должность)</label><input class="extra-name" value="${esc(c.name)}" placeholder="Руководитель, бухгалтер…"><label>Телефон</label><input class="extra-phone" type="tel" inputmode="tel" value="${esc(c.phone)}"><button type="button" class="btn s" onclick="this.closest('.extra-contact').remove()">Удалить контакт</button></div>`}
+function contactFields(o){return `<div id="extra_contacts">${extraContacts(o).map(contactRow).join('')}</div><button type="button" class="btn s" onclick="$('#extra_contacts').insertAdjacentHTML('beforeend',contactRow())">+ Добавить ещё контактное лицо</button>`}
+const validPhone=p=>/^\+?[0-9() .-]+$/.test(p)&&p.replace(/\D/g,'').length>=3&&p.replace(/\D/g,'').length<=15;
+function contactsError(phone,extras,oldPhone,requirePrimary=false){if(requirePrimary&&!phone)return 'Укажите телефон ответственного';if(extras.length&&!phone)return 'Для дополнительных контактов укажите основной телефон ответственного';if(phone&&phone!==oldPhone&&!validPhone(phone))return 'Укажите корректный телефон ответственного';if(extras.some(c=>!c.name||!validPhone(c.phone)))return 'Укажите имя и корректный телефон каждого дополнительного контакта';return ''}
+function readExtras(){return [...document.querySelectorAll('.extra-contact')].map(e=>({name:e.querySelector('.extra-name').value.trim(),phone:e.querySelector('.extra-phone').value.trim()})).filter(c=>c.name||c.phone)}
+function contactsHtml(o){return [{name:o.contact,phone:o.phone},...extraContacts(o)].filter(c=>c.name||c.phone).map(c=>`<div style="margin:6px 0">${esc(c.name||'')}${c.phone?`<div>Тел.: <a href="tel:${esc(c.phone.replace(/[^0-9+]/g,''))}" style="color:var(--red)">${esc(c.phone)}</a></div>`:''}</div>`).join('')}
+const contactSnapshot=o=>({contact:o.contact??null,phone:o.phone??null,extra_contacts:extraContacts(o)});
 function newObj(){v.id=null;v.pre=null;go('form',null)}
-function newFor(id){const o=S.objs.find(x=>x.id===id);v.pre={customer:o.customer||'',contact:o.contact||'',phone:o.phone||''};go('form',null)}
+function newFor(id){const o=S.objs.find(x=>x.id===id);v.pre={customer:o.customer||'',contact:o.contact||'',phone:o.phone||'',extra_contacts:extraContacts(o)};go('form',null)}
 function vForm(){if(!ADMIN)return '<div class="empty">Добавлять и менять объекты может только администратор</div>';const o=S.objs.find(x=>x.id===v.id)||Object.assign({name:'',addr:'',customer:'',contact:'',phone:'',systems:{},notes:''},v.pre||{});
 return `<button class="back" onclick="${v.id?`go('obj',v.id)`:`go('list')`}">‹ Назад</button>
 <label>Заказчик</label><input id="f_cust" list="cl" value="${esc(o.customer)}" placeholder="Например, МУП ОК и ТС"><datalist id="cl">${[...new Set(S.objs.map(x=>x.customer).filter(Boolean))].sort().map(c=>`<option value="${esc(c)}">`).join('')}</datalist>
 <label>Название объекта *</label><input id="f_name" value="${esc(o.name)}" placeholder="Например, Котельная №1">
 <label>Адрес *</label><input id="f_addr" value="${esc(o.addr)}">
-<label>Контактное лицо</label><input id="f_contact" value="${esc(o.contact)}">
-<label>Телефон</label><input id="f_phone" value="${esc(o.phone)}" type="tel" inputmode="tel">
+<label>Основное контактное лицо / ответственный</label><input id="f_contact" value="${esc(o.contact)}">
+<label>Телефон ответственного</label><input id="f_phone" value="${esc(o.phone)}" type="tel" inputmode="tel">${contactFields(o)}
 <label style="color:var(--ink);font-weight:600">Системы на объекте и периодичность ТО</label>
 ${Object.keys(SYS).map(k=>`<label>${SYS[k].n.slice(3)}</label><select class="fs" data-k="${k}"><option value="0">нет на объекте</option>${Object.keys(PER).map(p=>`<option value="${p}" ${(o.systems||{})[k]==p?'selected':''}>${PER[p]}</option>`).join('')}</select>`).join('')}
 <label>Заметки (доступ, ключи, особенности)</label><textarea id="f_notes" rows="3">${esc(o.notes)}</textarea>
@@ -153,10 +178,11 @@ const g=i=>$('#f_'+i).value.trim();
 if(!g('name')||!g('addr')){alert('Укажите название и адрес объекта');return}
 const systems={};document.querySelectorAll('.fs').forEach(e=>{if(Number(e.value))systems[e.dataset.k]=Number(e.value)});
 if(!Object.keys(systems).length){alert('Отметьте хотя бы одну систему на объекте');return}
-const d={customer:g('cust'),name:stripCust(g('name'),g('cust')),addr:g('addr'),contact:g('contact'),phone:g('phone'),systems,notes:g('notes')};
+const extras=readExtras(),ce=contactsError(g('phone'),extras,v.formExpected?.phone,!v.id);if(ce){alert(ce);return}
+const d={extra_contacts:extras,customer:g('cust'),name:stripCust(g('name'),g('cust')),addr:g('addr'),contact:g('contact'),phone:g('phone'),systems,notes:g('notes')};
 if(!DB||!ADMIN){alert('Нет прав или нет связи с базой');return}
 if(!needOnline())return;
-const r=v.id?await sb.from('objects').update(d).eq('id',v.id).select().single():await sb.from('objects').insert(d).select().single();
+let r;if(v.id){const expected=v.formExpected;if(!expected){alert('Откройте объект заново');return}if(OB.some(x=>x.oid===v.id&&(x.type==='contact'||x.type==='contacts'))){alert('Сначала отправьте изменения контактов');return}let q=sb.from('objects').update(d).eq('id',v.id).eq('extra_contacts',JSON.stringify(expected.extra_contacts));q=expected.contact==null?q.is('contact',null):q.eq('contact',expected.contact);q=expected.phone==null?q.is('phone',null):q.eq('phone',expected.phone);r=await q.select().single()}else r=await sb.from('objects').insert(d).select().single();
 if(r.error){alert('Ошибка записи: '+r.error.message);return}
 v.pre=null;await load();go('obj',r.data.id)}
 
@@ -167,18 +193,17 @@ return `<button class="back" onclick="go('list')">‹ Объекты</button>
 <div class="tabs">${ks.map(k=>`<button class="${k===v.sys?'on':''}" onclick="setSys('${k}')">${SYS[k].s}</button>`).join('')}</div><div class="mut" style="margin:0 0 8px">${SYS[v.sys].n}</div>
 <div class="card"><div class="row"><b>${esc(oLab(o))}</b><span class="b ${s[0]}">${s[1]}</span></div>
 <div class="mut">${esc(o.addr)}</div>
-${o.contact?`<p>${esc(o.contact)}</p>`:''}
-${o.phone?`<p>Тел.: <a href="tel:${esc(o.phone.replace(/[^0-9+]/g,''))}" style="color:var(--red)">${esc(o.phone)}</a></p>`:''}
-<div style="margin:4px 0"><a href="#" onclick="go('contact','${o.id}');return false" style="color:var(--red)">${o.contact||o.phone?'Изменить контакт и телефон':'Добавить контакт и телефон'}</a></div>
+${contactsHtml(o)}${o._contact_pending?`<div class="mut">${o._contact_error?'Изменения контактов не приняты сервером — проверьте очередь':'Изменения контактов ещё не отправлены'}</div>`:''}
+<div style="margin:4px 0"><a href="#" onclick="go('contact','${o.id}');return false" style="color:var(--red)">${o.contact||o.phone||extraContacts(o).length?'Изменить контактные лица':'Добавить контактное лицо'}</a></div>
 <div class="mut">Периодичность ТО: ${PER[o.systems&&o.systems[v.sys]]||''}</div>
 ${o.notes?`<p class="mut">${esc(o.notes)}</p>`:''}</div>
-${openFaultHtml(o)}${sinfoHtml(o)}
+${openFaultHtml(o)}${journalDebt(S.checks,o.id,v.sys).length?`<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">Не заполнен журнал на объекте</b><div class="mut">Проверки: ${journalDebt(S.checks,o.id,v.sys).map(c=>fmt(c.date)).join(", ")}. Отметьте заполнение в истории соответствующей проверки.</div></div>`:""}${sinfoHtml(o)}
 <button class="btn" onclick="go('check','${o.id}')">Провести проверку: ${SYS[v.sys].s}</button>
 <button class="btn s" onclick="dNew('${o.id}')">Составить дефектную ведомость</button>
 ${ADMIN?`<button class="btn s" onclick="go('form','${o.id}')">Изменить объект</button><button class="btn s" onclick="newFor('${o.id}')">Добавить ещё объект этого заказчика</button>`:''}
 ${photosHtml(o)}
 ${dactsHtml(o.id)}<h3>История проверок</h3>
-${h.length?h.map(c=>`<div class="card"><div class="row"><b>${fmt(c.date)}</b><span class="b ${c.bad.length?'bad':'ok'}">${c.bad.length?'Замечания':'Исправна'}</span></div><div class="mut">${techs(c)}</div><div style="margin:4px 0">${unpB(c)}${actBadge(c)}${c.life_exceeded?' '+lifeB:''}${c._pending?' <span class="b new">Не отправлено</span>':''}</div>${c.bad.length?`<p>${c.bad.map(esc).join('; ')}</p>`:''}${c.comment?`<p class="mut">${esc(c.comment)}</p>`:''}${chkPhotos(c)}${actBtn(c)}<button class="btn s" style="margin:8px 0 0;padding:9px" onclick="dNew('${o.id}','${c.id}')">Составить дефектную ведомость</button>${delBtn(c)}</div>`).join(''):'<div class="empty">Проверок ещё не было</div>'}
+${h.length?h.map(c=>`<div class="card"><div class="row"><b>${fmt(c.date)}${periodLabel(c)}</b><span class="b ${c.bad.length?'bad':'ok'}">${c.bad.length?'Замечания':'Исправна'}</span></div><div class="mut">${techs(c)}</div><div style="margin:4px 0">${unpB(c)}${actBadge(c)}${journalBadge(c)}${c.life_exceeded?' '+lifeB:''}${c._sync_error?' <span class="b bad">Ошибка отправки — откройте очередь</span>':c._pending?' <span class="b new">Не отправлено</span>':''}</div>${c.bad.length?`<p>${c.bad.map(esc).join('; ')}</p>`:''}${c.comment?`<p class="mut">${esc(c.comment)}</p>`:''}${chkPhotos(c)}${actBtn(c)}${journalBtn(c)}<button class="btn s" style="margin:8px 0 0;padding:9px" onclick="dNew('${o.id}','${c.id}')">Составить дефектную ведомость</button>${editBtn(c)}${delBtn(c)}</div>`).join(''):'<div class="empty">Проверок ещё не было</div>'}
 ${ADMIN?`<button class="btn d" onclick="delObj('${o.id}')">Удалить объект</button>`:''}`}
 async function delObj(id){if(!DB||!ADMIN||!needOnline()||!confirm('Удалить объект и всю историю проверок?'))return;
 const ps=S.photos.filter(p=>p.object_id===id).flatMap(p=>[p.path,tp(p.path)]);if(ps.length)await sb.storage.from('journal').remove(ps);
@@ -188,7 +213,8 @@ await load();go('list')}
 function ckApply(mode){document.querySelectorAll('.ci').forEach(c=>{c.checked=mode==='ok'?true:c.dataset.was!=='1'})}
 function ckUI(){const unp=$('#c_type').value==='1',nf=$('#c_fx2').checked;$('#c_unp').style.display=unp?'':'none';
 const lock=unp&&!nf;document.querySelectorAll('.ci').forEach(c=>{c.disabled=lock});const it=$('#c_items');if(it)it.style.opacity=lock?'.5':'1'}
-function ckType(){if($('#c_type').value!=='1'){$('#c_fx1').checked=false;$('#c_fx2').checked=false}ckApply('def');ckUI()}
+function ckPeriods(){const d=$('#c_date').value||today(),sel=$('#c_period'),old=sel.value,opts=monthChoices(S.checks,v.id,v.sys,d);sel.innerHTML=(opts.length>1?'<option value="">Выберите месяц ТО</option>':'')+opts.map(m=>`<option value="${m}">${mLabel(m)}</option>`).join('');if(opts.includes(old)&&sel.dataset.date===d)sel.value=old;sel.dataset.date=d;$('#c_period_wrap').style.display=$('#c_type').value==='1'?'none':''}
+function ckType(){if($('#c_type').value!=='1'){$('#c_fx1').checked=false;$('#c_fx2').checked=false}ckApply('def');ckUI();ckPeriods()}
 function ckFix(w){const a=$('#c_fx1'),b=$('#c_fx2');
 if(w==='1'&&a.checked){b.checked=false;ckApply('ok')}else if(w==='2'&&b.checked){a.checked=false;ckApply('def')}else ckApply('def');ckUI()}
 function vCheck(){const o=S.objs.find(x=>x.id===v.id),items=SYS[v.sys].items.concat([OTHER]),prev=openFault(o.id,v.sys),pb=prev?prev.bad:[];
@@ -200,7 +226,9 @@ return `<button class="back" onclick="go('obj','${o.id}')">‹ ${esc(oLab(o))}</
 <label class="chk"><input type="checkbox" id="c_fx2" onchange="ckFix('2')">Неисправность не устранена (отметьте ниже, что неисправно)</label></div>
 ${prev?`<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">Напоминание: не закрыта неисправность</b><div class="mut">Проверка ${fmt(prev.date)}: ${prev.bad.map(esc).join('; ')}</div>${prev.comment?`<div class="mut">${esc(prev.comment)}</div>`:''}<div class="mut">Эти пункты ниже уже сняты. Отметьте их, если неисправность устранена.</div></div>`:''}
 ${yearsIn(sinfo(o.id,v.sys))>10?`<div class="card" style="border-color:var(--warn);color:var(--warn)">Система введена в эксплуатацию в ${sinfo(o.id,v.sys).year_in} г. (${yearsIn(sinfo(o.id,v.sys))} лет): превышен предельный срок службы. Это будет отмечено в проверке.</div>`:''}
-<label>Дата проверки</label><input type="date" id="c_date" value="${today()}">
+<label>Фактическая дата проверки</label><input type="date" id="c_date" value="${today()}" onchange="ckPeriods()">
+<div id="c_period_wrap"><label>За какой месяц проводится ТО?</label><select id="c_period" data-date="${today()}">${monthChoices(S.checks,o.id,v.sys,today()).length>1?'<option value="">Выберите месяц ТО</option>':''}${monthChoices(S.checks,o.id,v.sys,today()).map(m=>`<option value="${m}">${mLabel(m)}</option>`).join('')}</select><div class="mut">Фактическая дата не изменяется. Предыдущий месяц предлагается, если за него нет плановой проверки.</div></div>
+${debtBadge(o.id,v.sys)}
 <label>Техник 1</label><input id="c_tech" list="tl" value="${esc(S.tech)}" placeholder="Фамилия И. О.">
 <label>Техник 2 (если проверку проводили двое)</label><input id="c_tech2" list="tl" placeholder="Фамилия И. О.">
 <datalist id="tl">${techList().map(t=>`<option value="${esc(t)}">`).join('')}</datalist>
@@ -209,6 +237,7 @@ ${yearsIn(sinfo(o.id,v.sys))>10?`<div class="card" style="border-color:var(--war
 <label style="margin-top:8px;display:block">Комментарий (обязателен, если снята отметка «прочая неисправность»)</label>
 <textarea id="c_com" rows="3"></textarea>
 <label>Акт</label><select id="c_act"><option value="0">Акт не подписан</option><option value="1">Акт подписан</option></select>
+<label class="chk"><input type="checkbox" id="c_journal_missing">Не заполнен журнал на объекте</label>
 <label>Фото страницы журнала (можно несколько)</label><input type="file" id="c_ph" accept="image/*" multiple>
 <label class="chk"><input type="checkbox" id="c_dact">Составить дефектную ведомость после записи</label>
 <button class="btn" onclick="saveCheck('${o.id}')">Записать проверку</button>`}
@@ -224,24 +253,27 @@ if(unp&&fx2&&!bad.length){alert('Неисправность не устране�
 const com=$('#c_com').value.trim();
 if(bad.includes(OTHER)&&!com){alert('Снята отметка «Отсутствует прочая неисправность». Опишите в комментарии, что неисправно.');$('#c_com').focus();return}
 S.tech=tech;try{localStorage.setItem('pozh-tech',tech)}catch(e){}
-const dc=$('#c_dact').checked,date=$('#c_date').value||today(),fs=[...$('#c_ph').files];
+const dc=$('#c_dact').checked,date=$('#c_date').value,fs=[...$('#c_ph').files],month=unp?date.slice(0,7):$('#c_period').value;
+if(!date){alert('Укажите фактическую дату проверки');return}
+if(!unp&&(!month||!monthChoices(S.checks,oid,v.sys,date).includes(month))){alert('Выберите доступный месяц планового ТО');ckPeriods();return}
+const missing=$('#c_journal_missing').checked,system=v.sys,actSigned=$('#c_act').value==='1';
 const si=sinfo(oid,v.sys),lifeEx=!!(si.year_in&&yearsIn(si,date)>10);
-saving=true;try{const id=uuid(),m=date.slice(0,7),photos=[];let bp=0;
+saving=true;try{const id=uuid(),m=month,photos=[];let bp=0;
 for(const f of fs){try{photos.push(await mkPhoto(oid,id,m,f))}catch(e){bp++}}
-await enqueue({type:'check',id,row:{object_id:oid,system:v.sys,date,tech,tech2,bad,comment:com,act_signed:$('#c_act').value==='1',life_exceeded:lifeEx,unplanned:unp,fixed:unp?(fx1?true:false):null},photos});
-if(dc)dNew(oid,id,v.sys);else go('obj',oid);if(bp)alert('Проверка сохранена, но не удалось обработать фото: '+bp)}finally{saving=false}}
+await enqueue({type:'check',id,row:{object_id:oid,system,date,service_month:month,journal_missing:missing,tech,tech2,bad,comment:com,act_signed:actSigned,life_exceeded:lifeEx,unplanned:unp,fixed:unp?(fx1?true:false):null},photos});
+if(dc)dNew(oid,id,system);else go('obj',oid);if(bp)alert('Проверка сохранена, но не удалось обработать фото: '+bp)}finally{saving=false}}
 
 function vJournal(){const m=sortOf('journal');
-const a=S.checks.filter(c=>c.system===v.sys&&(!v.m||c.date.startsWith(v.m))).sort((x,y)=>m==='name'?objName(x.oid).localeCompare(objName(y.oid))||y.date.localeCompare(x.date):y.date.localeCompare(x.date));
+const a=S.checks.filter(c=>c.system===v.sys&&(!v.m||periodOf(c)===v.m)).sort((x,y)=>m==='name'?objName(x.oid).localeCompare(objName(y.oid))||y.date.localeCompare(x.date):y.date.localeCompare(x.date));
 const tb=tabsHtml()+sortBar('journal')+'<label>Месяц</label>'+monthSel('m',v.m||'',true);
 const adm=ADMIN?`<button class="btn d" onclick="go('cleanup')">Очистка журнала: удалить проверки и фото за период…</button>`:'';
 if(!a.length)return tb+'<div class="empty">Нет проверок за выбранный период</div>'+adm;
-return tb+a.map(c=>{const o=S.objs.find(x=>x.id===c.oid)||{name:'(удалён)'};return `<div class="card" style="cursor:pointer" onclick="go('obj','${c.oid}')"><div class="row"><b>${esc(oLab(o))}</b><span class="b ${c.bad.length?'bad':'ok'}">${c.bad.length?'Замечания':'Исправна'}</span></div><div class="mut">${fmt(c.date)} · ${techs(c)}</div>${c.bad.length?`<div style="margin-top:4px">${c.bad.map(esc).join('; ')}</div>`:''}${c.comment?`<div class="mut" style="margin-top:4px">Комментарий: ${esc(c.comment)}</div>`:''}<div style="margin-top:4px">${unpB(c)}${actBadge(c)}${c.life_exceeded?' '+lifeB:''}${c._pending?' <span class="b new">Не отправлено</span>':''}</div>${delBtn(c)}</div>`}).join('')+
+return tb+a.map(c=>{const o=S.objs.find(x=>x.id===c.oid)||{name:'(удалён)'};return `<div class="card" style="cursor:pointer" onclick="go('obj','${c.oid}')"><div class="row"><b>${esc(oLab(o))}</b><span class="b ${c.bad.length?'bad':'ok'}">${c.bad.length?'Замечания':'Исправна'}</span></div><div class="mut">${fmt(c.date)}${periodLabel(c)} · ${techs(c)}</div>${c.bad.length?`<div style="margin-top:4px">${c.bad.map(esc).join('; ')}</div>`:''}${c.comment?`<div class="mut" style="margin-top:4px">Комментарий: ${esc(c.comment)}</div>`:''}<div style="margin-top:4px">${unpB(c)}${actBadge(c)}${journalBadge(c)}${c.life_exceeded?' '+lifeB:''}${c._sync_error?' <span class="b bad">Ошибка отправки — откройте очередь</span>':c._pending?' <span class="b new">Не отправлено</span>':''}</div>${journalBtn(c)}${editBtn(c)}${delBtn(c)}</div>`}).join('')+
 `<button class="btn s" onclick="exportCsv()">Скопировать журнал за выбранный период (все системы) в CSV</button>`+adm}
 function exportCsv(){
 const q=s=>'"'+String(s==null?'':s).replace(/"/g,'""')+'"';
-const rows=[['Дата','Система','Объект','Адрес','Техник 1','Техник 2','Вид работ','Результат','Замечания','Акт','Срок службы превышен','Комментарий']];
-S.checks.filter(c=>!v.m||c.date.startsWith(v.m)).sort((x,y)=>x.date.localeCompare(y.date)).forEach(c=>{const o=S.objs.find(x=>x.id===c.oid)||{name:'',addr:''};rows.push([fmt(c.date),SYS[c.system]?SYS[c.system].n:c.system,oLab(o),o.addr,c.tech,c.tech2||'',c.unplanned?('Внеплановый выезд'+(c.request_id?' по заявке':'')+(c.fixed===true?' (устранена)':c.fixed===false?' (не устранена)':'')):'Плановое ТО',c.bad.length?'Замечания':'Исправна',c.bad.join('; '),c.act_signed?'подписан':'не подписан',c.life_exceeded?'да':'',c.comment])});
+const rows=[['Фактическая дата','Месяц ТО','Журнал на объекте','Система','Объект','Адрес','Техник 1','Техник 2','Вид работ','Результат','Замечания','Акт','Срок службы превышен','Комментарий']];
+S.checks.filter(c=>!v.m||periodOf(c)===v.m).sort((x,y)=>x.date.localeCompare(y.date)).forEach(c=>{const o=S.objs.find(x=>x.id===c.oid)||{name:'',addr:''};rows.push([fmt(c.date),periodOf(c),c.journal_missing===true?(c.journal_resolved_at?'заполнен позднее':'не заполнен'):c.journal_missing===false?'заполнен':'не указано',SYS[c.system]?SYS[c.system].n:c.system,oLab(o),o.addr,c.tech,c.tech2||'',c.unplanned?('Внеплановый выезд'+(c.request_id?' по заявке':'')+(c.fixed===true?' (устранена)':c.fixed===false?' (не устранена)':'')):'Плановое ТО',c.bad.length?'Замечания':'Исправна',c.bad.join('; '),c.act_signed?'подписан':'не подписан',c.life_exceeded?'да':'',c.comment])});
 const t=rows.map(r=>r.map(q).join(';')).join('\n');
 navigator.clipboard.writeText(t).then(()=>alert('Скопировано. Вставьте в Excel или заметки.')).catch(()=>prompt('Скопируйте текст вручную:',t))}
 const objName=id=>{const o=S.objs.find(o=>o.id===id);return o?oLab(o):'(удалён)'};
@@ -249,24 +281,24 @@ const sysS=k=>(SYS[k]||{s:k}).s;
 function groupBy(a){const g={};a.forEach(c=>(g[c.oid]=g[c.oid]||[]).push(c));const m=sortOf(v.t),latest=cs=>cs.reduce((x,c)=>c.date>x?c.date:x,'');
 return Object.keys(g).sort((x,y)=>(m==='date'?latest(g[y]).localeCompare(latest(g[x])):0)||objName(x).localeCompare(objName(y))).map(id=>[id,g[id].sort((x,y)=>x.date.localeCompare(y.date))])}
 function vFaults(){const m=v.fm||today().slice(0,7);
-const a=S.checks.filter(c=>c.date.startsWith(m)&&c.bad.length),gr=groupBy(a);
+const a=S.checks.filter(c=>periodOf(c)===m&&c.bad.length),gr=groupBy(a);
 let h=repTabs()+sortBar('faults')+'<label>Месяц</label>'+monthSel('fm',m,false)+`<div class="mut" style="margin:0 0 10px">Проверок с неисправностями: ${a.length}, объектов: ${gr.length}</div>`;
 if(!gr.length)return h+'<div class="empty">За выбранный месяц неисправностей нет</div>';
 return h+gr.map(([id,cs])=>{const o=S.objs.find(x=>x.id===id)||{name:'(удалён)',addr:''};
-return `<div class="card" onclick="go('obj','${id}')"><b>${esc(oLab(o))}</b><div class="mut">${esc(o.addr)}</div>`+cs.map(c=>`<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px"><div class="row"><b>${sysS(c.system)}</b><span class="mut">${fmt(c.date)}</span></div><div class="mut">${techs(c)}</div>${c.unplanned?`<div style="margin:4px 0">${unpB(c)}</div>`:''}<p style="margin:6px 0">${c.bad.map(esc).join('; ')}</p>${c.comment?`<p class="mut" style="margin:0 0 6px">${esc(c.comment)}</p>`:''}${c.life_exceeded?lifeB:''}</div>`).join('')+'</div>'}).join('')}
+return `<div class="card" onclick="go('obj','${id}')"><b>${esc(oLab(o))}</b><div class="mut">${esc(o.addr)}</div>`+cs.map(c=>`<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px"><div class="row"><b>${sysS(c.system)}</b><span class="mut">${fmt(c.date)}${periodLabel(c)}</span></div><div class="mut">${techs(c)}</div>${c.unplanned?`<div style="margin:4px 0">${unpB(c)}</div>`:''}<p style="margin:6px 0">${c.bad.map(esc).join('; ')}</p>${c.comment?`<p class="mut" style="margin:0 0 6px">${esc(c.comment)}</p>`:''}${c.life_exceeded?lifeB:''}</div>`).join('')+'</div>'}).join('')}
 function vActs(){const m=v.am===undefined?today().slice(0,7):v.am;
-const inM=c=>!m||c.date.startsWith(m),un=S.checks.filter(c=>inM(c)&&!c.act_signed),gr=groupBy(un);
+const inM=c=>!m||periodOf(c)===m,un=S.checks.filter(c=>inM(c)&&!c.act_signed),gr=groupBy(un);
 let h=repTabs()+sortBar('acts')+'<label>Месяц</label>'+monthSel('am',m,true)+`<div class="mut" style="margin:0 0 10px">Акт не подписан: ${un.length} из ${S.checks.filter(inM).length} проверок, объектов: ${gr.length}</div>`;
 if(!gr.length)return h+'<div class="empty">Все акты за выбранный период подписаны</div>';
 return h+gr.map(([id,cs])=>{const o=S.objs.find(x=>x.id===id)||{name:'(удалён)',addr:''};
-return `<div class="card"><b>${esc(oLab(o))}</b><div class="mut">${esc(o.addr)}</div>${o.contact?`<div class="mut">${esc(o.contact)}</div>`:''}${o.phone?`<div class="mut">Тел.: <a href="tel:${esc(o.phone.replace(/[^0-9+]/g,''))}" style="color:var(--red)">${esc(o.phone)}</a></div>`:''}`+cs.map(c=>`<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px"><div class="row"><b>${sysS(c.system)}</b><span class="mut">${fmt(c.date)}</span></div><div class="mut">${techs(c)}</div>${actBtn(c)}</div>`).join('')+'</div>'}).join('')}
+return `<div class="card"><b>${esc(oLab(o))}</b><div class="mut">${esc(o.addr)}</div>${contactsHtml(o)}`+cs.map(c=>`<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px"><div class="row"><b>${sysS(c.system)}</b><span class="mut">${fmt(c.date)}${periodLabel(c)}</span></div><div class="mut">${techs(c)}</div>${actBtn(c)}${journalBtn(c)}</div>`).join('')+'</div>'}).join('')}
 
 function render(){
 if(!USER){$('#ttl').textContent='Вход';showErr('');$('#role').textContent='';setBell();document.querySelector('nav').style.display='none';$('#app').innerHTML=vLogin();return}
 document.querySelector('nav').style.display='';
-const T={list:['Объекты',vList],journal:['Журнал проверок',vJournal],form:[v.id?'Изменить объект':'Новый объект',vForm],obj:['Объект',vObj],check:['Проверка',vCheck],reqs:['Заявки',vReqs],reqform:['Новая заявка',vReqForm],notes:['Уведомления',vNotes],cleanup:['Очистка журнала',vCleanup],contact:['Контакт объекта',vContact],table:['Сводка проверок',vTable],import:['Загрузка из Excel',vImport],sync:['Отправка данных',vSync],faults:['Неисправности за месяц',vFaults],acts:['Акты по проверкам',vActs],sinfo:['Данные системы',vSinfo],reqdone:['Выполнение заявки',vReqDone],dact:['Дефектная ведомость',vDact],dacts:['Дефектные ведомости',vDacts]}[v.t];
+const T={list:['Объекты',vList],journal:['Журнал проверок',vJournal],form:[v.id?'Изменить объект':'Новый объект',vForm],obj:['Объект',vObj],check:['Проверка',vCheck],editcheck:['Изменение проверки',vEditCheck],reqs:['Заявки',vReqs],reqform:['Новая заявка',vReqForm],notes:['Уведомления',vNotes],cleanup:['Очистка журнала',vCleanup],contact:['Контакт объекта',vContact],table:['Сводка проверок',vTable],import:['Загрузка из Excel',vImport],sync:['Отправка данных',vSync],faults:['Неисправности за месяц',vFaults],acts:['Акты по проверкам',vActs],sinfo:['Данные системы',vSinfo],reqdone:['Выполнение заявки',vReqDone],dact:['Дефектная ведомость',vDact],dacts:['Дефектные ведомости',vDacts]}[v.t];
 $('#ttl').textContent=T[0];$('#role').textContent=roleText();setBell();reqBadge();$('#app').innerHTML=T[1]();if(v.t==='obj')thumbs();
-document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===v.t||['obj','check','sinfo','form','import','contact','dact'].includes(v.t)&&b.dataset.t==='list'||['faults','acts','dacts'].includes(v.t)&&b.dataset.t==='table'||['reqform','reqdone'].includes(v.t)&&b.dataset.t==='reqs'));
+document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===v.t||['obj','check','editcheck','sinfo','form','import','contact','dact'].includes(v.t)&&b.dataset.t==='list'||['faults','acts','dacts'].includes(v.t)&&b.dataset.t==='table'||['reqform','reqdone'].includes(v.t)&&b.dataset.t==='reqs'));
 const q=$('#q');if(q)q.oninput=e=>{v.q=e.target.value;$('#lst').innerHTML=listHtml()}}
 function roleText(){let t=USER?(ADMIN?'Администратор':'Техник'):'';if(USER&&!ONLINE)t+=' · нет сети';if(OB.length)t+=' · не отправлено '+OB.length;return t}
 function refresh(){if(!USER)return;$('#role').textContent=roleText();setBell();reqBadge();if(v.t==='list'){$('#lst').innerHTML=listHtml()}else if(['journal','obj','faults','acts','dacts','table','sync','reqs','notes'].includes(v.t))render()}
@@ -285,14 +317,15 @@ const cid=new Set(checks.map(c=>c.id)),pid=new Set(photos.map(p=>p.id));
 const addP=(p,at)=>{if(!pid.has(p.ph.id))photos.push(Object.assign({},p.ph,{_pending:1,created_at:at}))};
 const ops=[];for(const it of OB){if(it.type==='reqvisit'){ops.push(Object.assign({},it,{type:'check'}));if(!it.err)ops.push({type:'reqdone',id:it.rid,tname:it.tname,cmt:it.cmt,at:it.at})}else ops.push(it)}
 for(const it of ops){
-if(it.type==='check'){if(!cid.has(it.id))checks.push(Object.assign({},it.row,{id:it.id,oid:it.row.object_id,_pending:1}));(it.photos||[]).forEach(p=>addP(p,it.at))}
+if(it.type==='check'){if(!cid.has(it.id))checks.push(Object.assign({},it.row,{id:it.id,oid:it.row.object_id,_pending:1,_sync_error:it.err||null}));(it.photos||[]).forEach(p=>addP(p,it.at))}
 else if(it.type==='photo')addP(it,it.at);
 else if(it.type==='act'){const c=checks.find(x=>x.id===it.id);if(c)c.act_signed=it.val}
 else if(it.type==='reqnew'){if(!reqs.some(x=>x.id===it.id))reqs.push(Object.assign({status:'open',created_at:it.at,object_id:null,system:null,to_role:'tech'},it.row,{id:it.id,_pending:1}))}
-else if(it.type==='contact'){const o=objs.find(x=>x.id===it.oid);if(o){o.contact=it.contact;o.phone=it.phone}}
+else if(it.type==='contact'||it.type==='contacts'){const o=objs.find(x=>x.id===it.oid);if(o){o.contact=it.contact;o.phone=it.phone;if(it.type==='contacts'){o.extra_contacts=it.extra_contacts;o._contact_pending=true;o._contact_error=it.err||null}}}
+else if(it.type==='journal_resolve'){const c=checks.find(x=>x.id===it.id);if(c&&c.journal_missing&&!it.err&&!c.journal_resolved_at){c._journal_resolve_pending=true}}
 else if(it.type==='reqdone'){const r=reqs.find(x=>x.id===it.id);if(r&&r.status==='open'){r.status='done';r.done_at=it.at;r.done_by_name=it.tname;r.done_comment=it.cmt;r._pending=1}}
 else if(it.type==='dact'){const i=dacts.findIndex(x=>x.id===it.row.id);if(i>=0)dacts[i]=Object.assign({},dacts[i],it.row,{_pending:1});else dacts.push(Object.assign({created_at:it.at},it.row,{_pending:1}))}
-else if(it.type==='sinfo'){const i=sinfo.findIndex(x=>x.object_id===it.row.object_id&&x.system===it.row.system);if(i>=0)sinfo[i]=Object.assign({},sinfo[i],it.row);else sinfo.push(Object.assign({},it.row))}}
+else if(it.type==='sinfo'||it.type==='sinfo12'){const i=sinfo.findIndex(x=>x.object_id===it.row.object_id&&x.system===it.row.system);if(i>=0)sinfo[i]=Object.assign({},sinfo[i],it.row);else sinfo.push(Object.assign({},it.row))}}
 S.objs=objs;S.checks=checks;S.photos=photos;S.sinfo=sinfo;S.reqs=reqs;S.dacts=dacts;
 const live=new Set(reqs.map(r=>r.id)),fin=new Set(reqs.filter(r=>r.status==='done').map(r=>r.id));
 S.notes=BASE.notes.filter(n=>!((n.kind==='request'||n.kind==='request_admin')&&n.ref_id&&(fin.has(n.ref_id)||(reqs.length&&!live.has(n.ref_id)))))}
@@ -313,18 +346,23 @@ async function ensureAuth(){try{const r=await sb.auth.getSession();if(r.data&&r.
 async function upPhoto(p){const st=sb.storage.from('journal');
 for(const [path,blob] of [[p.ph.path,p.blob],[tp(p.ph.path),p.thumb]]){const r=await st.upload(path,blob,{contentType:'image/jpeg'});
 if(r.error&&!/already exists|duplicate/i.test(r.error.message||'')&&String(r.error.statusCode)!=='409')return errR(r.error)}
-const r=await sb.from('photos').insert(p.ph);if(r.error&&r.error.code!=='23505')return errR(r.error);return null}
-async function sendCheck(it){const r=await sb.from('checks').insert(Object.assign({id:it.id},it.row));if(r.error&&r.error.code!=='23505')return errR(r.error);
+const r=await insertVerified('photos',p.ph,'user_id',USER?.id);return r.ok?null:r}
+const sameValue=(a,b)=>a===b||(a==null&&b==null)||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((x,i)=>sameValue(x,b[i])));
+async function insertVerified(table,row,ownerField,owner){const r=await sb.from(table).insert(row);if(!r.error)return{ok:1};if(r.error.code!=='23505')return errR(r.error);const existing=await sb.from(table).select('*').eq('id',row.id).maybeSingle();if(existing.error)return errR(existing.error);if(!existing.data||!Object.entries(row).every(([k,val])=>sameValue(existing.data[k],val))||(ownerField&&existing.data[ownerField]!==owner))return{err:'Конфликт уникальности: серверная запись не совпадает с локальной. Запись сохранена в очереди; требуется сверка.'};return{ok:1}}
+async function sendCheck(it){const r=await insertVerified('checks',Object.assign({id:it.id},it.row),'user_id',it.uid||USER?.id);if(!r.ok)return r;
 for(const p of it.photos||[]){if(p.done)continue;const e=await upPhoto(p);if(e)return e;p.done=true;await IDB.put(it)}return{ok:1}}
 async function runOp(it){try{
 if(it.type==='check')return await sendCheck(it);
 if(it.type==='reqvisit'){const a=await sendCheck(it);if(!a.ok)return a;const r=await sb.rpc('complete_request',{rid:it.rid,tname:it.tname,cmt:it.cmt,at:it.at});return r.error?errR(r.error):{ok:1}}
+if(it.type==='contacts'){const r=await sb.rpc('set_contacts_v12',{p_id:it.oid,p_contact:it.contact,p_phone:it.phone,p_extra:it.extra_contacts,p_expected:it.expected});return r.error?errR(r.error):{ok:1}}
+if(it.type==='journal_resolve'){if(!Number.isSafeInteger(it.revision)||it.revision<0)return{err:'Нет исходной ревизии. Сверьте журнал и создайте новое подтверждение после обновления данных.'};const r=await sb.rpc('resolve_journal_v13',{p_id:it.id,p_revision:it.revision});return r.error?errR(r.error):{ok:1}}
 if(it.type==='contact'){const r=await sb.rpc('set_contact',{p_id:it.oid,p_contact:it.contact,p_phone:it.phone});return r.error?errR(r.error):{ok:1}}
-if(it.type==='reqnew'){const r=await sb.from('requests').insert(Object.assign({id:it.id},it.row));if(r.error&&r.error.code!=='23505')return errR(r.error);return{ok:1}}
+if(it.type==='reqnew')return await insertVerified('requests',Object.assign({id:it.id},it.row),'created_by',it.uid||USER?.id);
 if(it.type==='reqdone'){const r=await sb.rpc('complete_request',{rid:it.id,tname:it.tname,cmt:it.cmt,at:it.at});return r.error?errR(r.error):{ok:1}}
 if(it.type==='photo'){const e=await upPhoto(it);return e||{ok:1}}
 if(it.type==='act'){const r=await sb.rpc('set_act',{cid:it.id,signed:it.val});return r.error?errR(r.error):{ok:1}}
 if(it.type==='dact'){const r=await sb.from('defect_acts').upsert(it.row,{onConflict:'id'});return r.error?errR(r.error):{ok:1}}
+if(it.type==='sinfo12'){const r=await sb.rpc('set_system_info_v12',{p_row:it.row,p_expected:it.expected});return r.error?errR(r.error):{ok:1}}
 if(it.type==='sinfo'){const r=await sb.from('system_info').upsert(it.row,{onConflict:'object_id,system'});return r.error?errR(r.error):{ok:1}}
 return{err:'неизвестная запись'}}catch(e){return errR(e)}}
 let again=false;
@@ -354,11 +392,11 @@ const [blob,thumb]=await Promise.all([shrink(f,1600,.75),shrink(f,320,.7)]);
 return{ph:{id:uuid(),object_id:oid,check_id:cid,month:m,path,tech:S.tech||''},blob,thumb}}
 async function addToCheck(cid,inp){const c=S.checks.find(x=>x.id===cid),fs=[...inp.files];inp.value='';if(!c||!fs.length)return;
 $('#role').textContent='Подготовка фото…';let bad=0;
-for(const f of fs){try{const p=await mkPhoto(c.oid,cid,c.date.slice(0,7),f);await enqueue({type:'photo',ph:p.ph,blob:p.blob,thumb:p.thumb})}catch(e){bad++}}
+for(const f of fs){try{const p=await mkPhoto(c.oid,cid,periodOf(c),f);await enqueue({type:'photo',ph:p.ph,blob:p.blob,thumb:p.thumb})}catch(e){bad++}}
 refresh();if(bad)alert('Не удалось обработать фото: '+bad)}
 async function openPhoto(id){const p=S.photos.find(x=>x.id===id);if(!p)return;if(!p._pending)await signed([p.path]);
-const u=localBlob(p.path,'big')||URLS[p.path]||'';
-const d=document.createElement('div');d.className='ov';d.innerHTML=`<img src="${u}" alt=""><div class="mut" style="margin-top:8px">${mLabel(p.month)}, ${esc(p.tech||'')}, ${p._pending?'ещё не отправлено':'загружено '+fmt(p.created_at)}</div><div><button class="btn s" id="ov_s">Сохранить на телефон</button><button class="btn s" id="ov_c">Закрыть</button>${ADMIN&&!p._pending?'<button class="btn d" id="ov_d">Удалить</button>':''}</div>`;
+const u=localBlob(p.path,'big')||URLS[p.path]||'',check=p.check_id&&S.checks.find(c=>c.id===p.check_id),month=check?periodOf(check):p.month;
+const d=document.createElement('div');d.className='ov';d.innerHTML=`<img src="${u}" alt=""><div class="mut" style="margin-top:8px">${mLabel(month)}, ${esc(p.tech||'')}, ${p._pending?'ещё не отправлено':'загружено '+fmt(p.created_at)}</div><div><button class="btn s" id="ov_s">Сохранить на телефон</button><button class="btn s" id="ov_c">Закрыть</button>${ADMIN&&!p._pending?'<button class="btn d" id="ov_d">Удалить</button>':''}</div>`;
 document.body.appendChild(d);$('#ov_c').onclick=()=>d.remove();$('#ov_s').onclick=()=>savePhotos([id]);const x=$('#ov_d');
 if(x)x.onclick=async()=>{if(!needOnline()||!confirm('Удалить фото?'))return;await sb.storage.from('journal').remove([p.path,tp(p.path)]);const r=await sb.from('photos').delete().eq('id',id);if(r.error){alert('Ошибка: '+r.error.message);return}d.remove();await load()}}
 function needOnline(){if(!ONLINE||navigator.onLine===false){alert('Нет интернета. Эту операцию администратор выполняет при наличии связи.');return false}return true}
@@ -372,7 +410,8 @@ else if(it.type==='act')t='Отметка об акте';
 else if(it.type==='reqdone')t='Заявка выполнена';
 else if(it.type==='reqnew')t='Новая заявка';
 else if(it.type==='dact')t='Дефектная ведомость: '+o(it.row.object_id);
-else if(it.type==='contact')t='Контакт объекта: '+o(it.oid);
+else if(it.type==='contact'||it.type==='contacts')t='Контакты объекта: '+o(it.oid);
+else if(it.type==='journal_resolve')t='Подтверждение заполнения журнала';
 else t='Данные системы: '+o(it.row.object_id)+', '+sysS(it.row.system);
 return `<div class="card"><div>${t}</div>`+(it.err?`<div class="mut" style="color:var(--bad)">Ошибка: ${esc(it.err)}</div><button class="btn s" style="margin:8px 0 0;padding:9px" onclick="retryOb(${it.seq})">Повторить</button><button class="btn d" style="margin:8px 0 0;padding:9px" onclick="delOb(${it.seq})">Удалить из очереди</button>`:'<div class="mut">Ожидает отправки</div>')+'</div>'}
 async function retryOb(seq){const it=OB.find(x=>x.seq===seq);if(it){delete it.err;await IDB.put(it);flush()}}
@@ -380,15 +419,15 @@ async function delOb(seq){if(!confirm('Удалить запись из очер
 function vSync(){return `<button class="back" onclick="go('list')">‹ Назад</button><div class="mut" style="margin:0 0 10px">${ONLINE?'Связь с базой есть.':'Нет связи: записи хранятся на телефоне и отправятся, когда появится интернет.'} Не удаляйте приложение и не очищайте его данные, пока записи не отправлены.</div>${OB.length?OB.map(descOb).join(''):'<div class="empty">Всё отправлено</div>'}<button class="btn" onclick="flush()">Отправить сейчас</button><button class="btn s" onclick="askLogout()">Выйти из аккаунта</button>`}
 function vTable(){const m=v.tm===undefined?today().slice(0,7):v.tm,sf=v.ts||'',only=!!v.to,rows=[];
 S.objs.forEach(o=>Object.keys(SYS).forEach(k=>{if(!(o.systems&&o.systems[k])||(sf&&sf!==k))return;
-const cs=S.checks.filter(c=>c.oid===o.id&&c.system===k&&!c.unplanned).sort((a,b)=>b.date.localeCompare(a.date)),inM=cs.find(c=>c.date.startsWith(m)),last=inM||cs[0];
+const cs=S.checks.filter(c=>c.oid===o.id&&c.system===k&&!c.unplanned).sort((a,b)=>b.date.localeCompare(a.date)),inM=cs.find(c=>periodOf(c)===m&&!c._sync_error),last=inM||cs.filter(c=>periodOf(c)<m&&!c._sync_error).sort((a,b)=>periodOf(b).localeCompare(periodOf(a))||b.date.localeCompare(a.date))[0];
 rows.push({o,k,last,done:!!inM})}));
 rows.sort(tableCmp);
-const todo=rows.filter(r=>!r.done),shown=only?todo:rows;
+const todo=rows.filter(r=>!r.done),shown=only?rows.filter(r=>!r.done||journalDebt(S.checks,r.o.id,r.k).length):rows;
 let h=repTabs()+sortBar('table')+'<label>Месяц</label>'+monthSel('tm',m,false)+`<label>Система</label><select onchange="v.ts=this.value;render()"><option value="">Все системы</option>${Object.keys(SYS).map(k=>`<option value="${k}" ${sf===k?'selected':''}>${SYS[k].s}</option>`).join('')}</select>`+
-`<label class="chk"><input type="checkbox" ${only?'checked':''} onchange="v.to=this.checked;render()">Только не проверенные</label>`+
-`<div class="mut" style="margin:0 0 8px">Не проверено в этом месяце: ${todo.length} из ${rows.length} (жёлтым)</div>`;
+`<label class="chk"><input type="checkbox" ${only?'checked':''} onchange="v.to=this.checked;render()">Только непроверенные или с незаполненным журналом</label>`+
+`<div class="mut" style="margin:0 0 8px">Не проверено в этом месяце: ${todo.length} из ${rows.length}. Жёлтым — не проверено или не заполнен журнал</div>`;
 if(!shown.length)return h+'<div class="empty">Нет объектов для показа</div>';
-return h+`<div style="overflow-x:auto"><table class="tb"><tr><th>Объект</th><th>Система</th><th>Дата проверки</th></tr>${shown.map((r,ix)=>`<tr class="${r.done?'':'y'}" onclick="v.sys='${r.k}';go('obj','${r.o.id}')"><td>${esc(oLab(r.o))}</td><td>${sysS(r.k)}</td><td>${r.done?fmt(r.last.date):`<span class="mut">${r.last?fmt(r.last.date)+' (ранее)':'не проверялся'}</span>`}</td></tr>`).join('')}</table></div>`}
+return h+`<div style="overflow-x:auto"><table class="tb"><tr><th>Объект</th><th>Система</th><th>Дата проверки</th></tr>${shown.map((r,ix)=>`<tr class="${r.done&&!journalDebt(S.checks,r.o.id,r.k).length?'':'y'}" onclick="v.sys='${r.k}';go('obj','${r.o.id}')"><td>${esc(oLab(r.o))}</td><td>${sysS(r.k)}${debtBadge(r.o.id,r.k)}</td><td>${r.done?fmt(r.last.date)+periodLabel(r.last):`<span class="mut">${r.last?fmt(r.last.date)+periodLabel(r.last)+' (ранее)':'не проверялся'}</span>`}</td></tr>`).join('')}</table></div>`}
 function impBuild(rows){const H=(rows[0]||[]).map(x=>String(x).trim().toLowerCase()),ix=k=>H.findIndex(h=>h.includes(k));
 let nm=ix('назван');if(nm<0)nm=ix('объект');
 const c={cu:ix('заказчик'),ad:ix('адрес'),nm,co:ix('контакт'),ph:ix('тел')};
@@ -589,6 +628,11 @@ if(!isNative()&&'serviceWorker' in navigator&&(location.protocol==='https:'||loc
 navigator.serviceWorker.register('sw.js').then(r=>{r.update().catch(()=>{});document.addEventListener('visibilitychange',()=>{if(!document.hidden)r.update().catch(()=>{})})}).catch(()=>{});
 navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!had||document.getElementById('upd'))return;const b=document.createElement('div');b.id='upd';b.textContent='Вышла новая версия. Нажмите, чтобы обновить';
 b.style.cssText='position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom,0px));z-index:99;background:#1c1c1e;color:#fff;padding:14px;border-radius:12px;text-align:center;font-weight:600';b.onclick=()=>location.reload();document.body.appendChild(b)})});
+let EDIT_CHECK=null;
+function startEditCheck(id){const c=S.checks.find(x=>x.id===id);if(!ADMIN||!c||c._pending||!needOnline())return;if(c.edit_revision==null){alert('Для редактирования нужна миграция update12.sql');return}if(OB.some(x=>x.id===id)){alert('Сначала отправьте изменения этой проверки');return}EDIT_CHECK=JSON.parse(JSON.stringify(c));v.sys=c.system;go('editcheck',id)}
+function vEditCheck(){const c=EDIT_CHECK;if(!ADMIN||!c||c.id!==v.id)return '<div class="empty">Редактирование недоступно</div>';const items=[...new Set([...(SYS[c.system]?.items||[]),OTHER,...(c.bad||[])])];return `<button class="back" onclick="go('obj','${c.oid}')">‹ Отмена</button><div class="mut">${esc(objName(c.oid))} · ${sysS(c.system)} · ${c.unplanned?'Внеплановый выезд':'Плановое ТО'}. Объект, система, вид работ, фото и связь с заявкой не изменяются.</div><label>Фактическая дата</label><input id="ec_date" type="date" value="${esc(c.date)}"><label>Месяц ТО</label><input id="ec_period" type="month" value="${esc(periodOf(c))}"><label>Техник 1</label><input id="ec_t1" value="${esc(c.tech)}"><label>Техник 2</label><input id="ec_t2" value="${esc(c.tech2)}"><label>Неисправные элементы</label>${items.map((t,i)=>`<label class="chk"><input type="checkbox" class="ec_bad" data-i="${i}" ${(c.bad||[]).includes(t)?'checked':''}>${esc(t)}</label>`).join('')}<label>Комментарий</label><textarea id="ec_com" rows="3">${esc(c.comment)}</textarea><label class="chk"><input id="ec_act" type="checkbox" ${c.act_signed?'checked':''}>Акт подписан</label><label class="chk"><input id="ec_life" type="checkbox" ${c.life_exceeded?'checked':''}>Превышен предельный срок службы</label>${c.unplanned?`<label>Результат выезда</label><select id="ec_fixed"><option value="n" ${c.fixed==null?'selected':''}>Не указан</option><option value="1" ${c.fixed===true?'selected':''}>Устранена</option><option value="0" ${c.fixed===false?'selected':''}>Не устранена</option></select>`:''}<label>Журнал на объекте</label><select id="ec_journal"><option value="n" ${c.journal_missing==null?'selected':''}>Не указано</option><option value="0" ${c.journal_missing===false?'selected':''}>Заполнен</option><option value="1" ${c.journal_missing===true?'selected':''}>Не заполнен</option></select>${c.journal_resolved_at?'<div class="mut">Ранее отмечено заполнение журнала позднее. При изменении статуса эта отметка будет пересчитана.</div>':''}<label>Причина исправления *</label><textarea id="ec_reason" rows="2"></textarea><button class="btn" onclick="saveEditCheck()">Сохранить изменения</button>`}
+async function saveEditCheck(){const c=EDIT_CHECK;if(saving||!ADMIN||!c||!needOnline())return;const date=$('#ec_date').value,month=$('#ec_period').value,tech=$('#ec_t1').value.trim(),reason=$('#ec_reason').value.trim(),com=$('#ec_com').value.trim(),items=[...new Set([...(SYS[c.system]?.items||[]),OTHER,...(c.bad||[])])],bad=[...document.querySelectorAll('.ec_bad:checked')].map(x=>items[+x.dataset.i]),j=$('#ec_journal').value,f=c.unplanned?$('#ec_fixed').value:'n';if(!date||!month||!tech||!reason){alert('Укажите дату, месяц, техника и причину исправления');return}if((c.unplanned&&month!==date.slice(0,7))||(!c.unplanned&&month!==date.slice(0,7)&&month!==shiftMonth(date.slice(0,7),-1))){alert('Месяц ТО должен соответствовать фактическому или предыдущему месяцу (для планового ТО)');return}if(bad.includes(OTHER)&&!com||f==='1'&&bad.length||f==='0'&&!bad.length){alert('Проверьте неисправности, результат выезда и комментарий');return}if(!confirm('Сохранить исправление с записью в истории изменений?'))return;saving=true;try{const patch={date,service_month:month,tech,tech2:$('#ec_t2').value.trim(),bad,comment:com,act_signed:$('#ec_act').checked,life_exceeded:$('#ec_life').checked,journal_missing:j==='n'?null:j==='1',fixed:f==='n'?null:f==='1'};const r=await sb.rpc('edit_check_v12',{p_id:c.id,p_revision:c.edit_revision,p_patch:patch,p_reason:reason});if(r.error){alert('Не сохранено: '+r.error.message+'. При конфликте откройте проверку заново после обновления.');return}EDIT_CHECK=null;await load();go('obj',c.oid)}catch(e){alert('Не удалось подтвердить сохранение. Проверьте запись после восстановления связи.')}finally{saving=false}}
+const editBtn=c=>ADMIN&&!c._pending?`<button class="btn s" style="margin:8px 0 0;padding:9px" onclick="event.stopPropagation();startEditCheck('${c.id}')">Изменить проверку</button>`:'';
 const delBtn=c=>(ADMIN&&!c._pending)?`<button class="btn d" style="margin:8px 0 0;padding:9px" onclick="event.stopPropagation();delCheck('${c.id}')">Удалить проверку и её фото</button>`:'';
 const chunk=(a,n)=>{const r=[];for(let i=0;i<a.length;i+=n)r.push(a.slice(i,i+n));return r};
 async function purge(checkIds,photoRows,mode){
@@ -602,14 +646,14 @@ const ph=S.photos.filter(p=>p.check_id===id&&!p._pending);
 if(!confirm('Удалить проверку от '+fmt(c.date)+' ('+objName(c.oid)+', '+sysS(c.system)+') и фото к ней ('+ph.length+')? Это нельзя отменить.'))return;
 try{toast('Удаляю…');await purge([id],ph,'all');await load();toast('Проверка удалена')}catch(e){alert('Не удалось удалить: '+(e.message||e));await load()}}
 function cuSel(){const o=v.cu||(v.cu={kind:'month',val:'',sys:'',mode:'all'});
-if(!o.val){const ms=[...new Set(S.checks.map(c=>c.date.slice(0,7)))].sort().reverse();o.val=o.kind==='year'?(ms[0]||today()).slice(0,4):(ms[0]||today().slice(0,7))}return o}
+if(!o.val){const ms=[...new Set(S.checks.map(c=>periodOf(c)))].sort().reverse();o.val=o.kind==='year'?(ms[0]||today()).slice(0,4):(ms[0]||today().slice(0,7))}return o}
 function cuMatch(){const o=cuSel(),inP=d=>d.startsWith(o.val);
-const cs=S.checks.filter(c=>!c._pending&&inP(c.date)&&(!o.sys||c.system===o.sys)),ids=new Set(cs.map(c=>c.id));
+const cs=S.checks.filter(c=>!c._pending&&inP(periodOf(c))&&(!o.sys||c.system===o.sys)),ids=new Set(cs.map(c=>c.id));
 const ph=S.photos.filter(p=>!p._pending&&(p.check_id?ids.has(p.check_id):(!o.sys&&inP(p.month||''))));
 return{cs,ph}}
 function cuSet(k,val){const o=cuSel();o[k]=val;if(k==='kind')o.val='';render()}
 function vCleanup(){if(!ADMIN)return '<div class="empty">Только для администратора</div>';
-const o=cuSel(),m=cuMatch(),vals=o.kind==='year'?[...new Set(S.checks.map(c=>c.date.slice(0,4)).concat([o.val]))].sort().reverse():[...new Set(S.checks.map(c=>c.date.slice(0,7)).concat([o.val]))].sort().reverse();
+const o=cuSel(),m=cuMatch(),vals=o.kind==='year'?[...new Set(S.checks.map(c=>periodOf(c).slice(0,4)).concat([o.val]))].sort().reverse():[...new Set(S.checks.map(c=>periodOf(c)).concat([o.val]))].sort().reverse();
 const sel=(k,opts,cur)=>`<select onchange="cuSet('${k}',this.value)">${opts.map(([a,b])=>`<option value="${a}" ${a===cur?'selected':''}>${b}</option>`).join('')}</select>`;
 return `<button class="back" onclick="go('journal')">‹ Журнал</button>
 <div class="card" style="border-color:var(--bad)"><b style="color:var(--bad)">Удаление необратимо</b><div class="mut">Удалённые проверки и фото восстановить нельзя. Перед удалением можно скопировать журнал в CSV (кнопка на вкладке «Журнал») и сохранить нужные фото на телефон.</div></div>
@@ -627,12 +671,13 @@ try{toast('Удаляю, подождите…');await purge(m.cs.map(c=>c.id),m
 catch(e){alert('Удаление прервано: '+(e.message||e)+'. Часть данных могла быть удалена, обновите список.');await load()}}
 function vContact(){const o=S.objs.find(x=>x.id===v.id);if(!o)return '<div class="empty">Объект не найден</div>';
 return `<button class="back" onclick="go('obj','${o.id}')">‹ ${esc(oLab(o))}</button>
-<div class="mut" style="margin:0 0 8px">Контактное лицо и телефон на объекте</div>
-<label>Контактное лицо</label><input id="ct_name" value="${esc(o.contact)}" placeholder="Фамилия И. О., должность">
-<label>Телефон</label><input id="ct_phone" type="tel" inputmode="tel" value="${esc(o.phone)}" placeholder="+7 900 000-00-00">
+<div class="mut" style="margin:0 0 8px">Контактные лица и телефоны на объекте</div>
+<label>Основное контактное лицо / ответственный</label><input id="ct_name" value="${esc(o.contact)}" placeholder="Фамилия И. О., должность">
+<label>Телефон ответственного</label><input id="ct_phone" type="tel" inputmode="tel" value="${esc(o.phone)}" placeholder="+7 900 000-00-00">${contactFields(o)}
 <button class="btn" onclick="saveContact('${o.id}')">Сохранить</button>`}
 async function saveContact(oid){const c=$('#ct_name').value.trim(),ph=$('#ct_phone').value.trim();
-await enqueue({type:'contact',oid,contact:c,phone:ph});go('obj',oid)}
+const extras=readExtras(),o=S.objs.find(x=>x.id===oid);if(!o)return;const ce=contactsError(ph,extras,v.contactExpected?.phone,true);if(ce){alert(ce);return}
+await enqueue({type:'contacts',oid,contact:c,phone:ph,extra_contacts:extras,expected:v.contactExpected||contactSnapshot(o)});go('obj',oid)}
 /* ===== Закрытие заявки администратора -> внеплановый выезд ===== */
 function vReqDone(){const r=S.reqs.find(x=>x.id===v.id);if(!r||r.status!=='open')return '<div class="empty">Заявка не найдена или уже выполнена</div>';
 const o=S.objs.find(x=>x.id===r.object_id);if(!o)return '<div class="empty">Объект заявки не найден</div>';
@@ -648,7 +693,7 @@ return `<button class="back" onclick="go('reqs')">‹ Заявки</button>
 <datalist id="tl">${techList().map(t=>`<option value="${esc(t)}">`).join('')}</datalist>
 <label>Что сделано (обязательно, если неисправность не устранена)</label><textarea id="rd_com" rows="3"></textarea>
 <label>Акт</label><select id="rd_act"><option value="0">Акт не подписан</option><option value="1">Акт подписан</option></select>
-<label>Фото страницы журнала (можно несколько)</label><input type="file" id="rd_ph" accept="image/*" multiple>
+<label class="chk"><input type="checkbox" id="rd_journal_missing">Не заполнен журнал на объекте</label><label>Фото страницы журнала (можно несколько)</label><input type="file" id="rd_ph" accept="image/*" multiple>
 <label class="chk"><input type="checkbox" id="rd_da">Составить дефектную ведомость после записи</label>
 <button class="btn" onclick="saveReqDone('${r.id}')">Закрыть заявку и записать выезд</button>`}
 async function saveReqDone(rid){if(saving)return;const r=S.reqs.find(x=>x.id===rid),o=r&&S.objs.find(x=>x.id===r.object_id);if(!o||r.status!=='open')return;
@@ -656,10 +701,10 @@ const tech=$('#rd_t1').value.trim(),tech2=$('#rd_t2').value.trim(),res=$('#rd_re
 if(!tech){alert('Укажите фамилию техника');return}
 if(res==='0'&&!cmt){alert('Опишите, что сделано и что осталось неисправным');$('#rd_com').focus();return}
 S.tech=tech;try{localStorage.setItem('pozh-tech',tech)}catch(e){}
-const k=$('#rd_sys').value,date=$('#rd_date').value||today(),fs=[...$('#rd_ph').files],dc=$('#rd_da').checked,si=sinfo(o.id,k);
+const k=$('#rd_sys').value,date=$('#rd_date').value||today(),fs=[...$('#rd_ph').files],dc=$('#rd_da').checked,si=sinfo(o.id,k),missing=$('#rd_journal_missing').checked,actSigned=$('#rd_act').value==='1';
 saving=true;try{const id=uuid(),photos=[];let bp=0;
 for(const f of fs){try{photos.push(await mkPhoto(o.id,id,date.slice(0,7),f))}catch(e){bp++}}
-await enqueue({type:'reqvisit',rid,tname:tech,cmt,id,row:{object_id:o.id,system:k,date,tech,tech2,bad:res==='0'?[OTHER]:[],comment:'По заявке: '+r.body+(cmt?'. Выполнено: '+cmt:''),act_signed:$('#rd_act').value==='1',life_exceeded:!!(si.year_in&&yearsIn(si,date)>10),unplanned:true,fixed:res==='n'?null:res==='1',request_id:rid},photos});
+await enqueue({type:'reqvisit',rid,tname:tech,cmt,id,row:{object_id:o.id,system:k,date,service_month:date.slice(0,7),journal_missing:missing,tech,tech2,bad:res==='0'?[OTHER]:[],comment:'По заявке: '+r.body+(cmt?'. Выполнено: '+cmt:''),act_signed:actSigned,life_exceeded:!!(si.year_in&&yearsIn(si,date)>10),unplanned:true,fixed:res==='n'?null:res==='1',request_id:rid},photos});
 v.rf='open';v.rt='tech';if(dc)dNew(o.id,id,k);else go('reqs');
 if(bp)alert('Выезд записан, но не удалось обработать фото: '+bp)}finally{saving=false}}
 
@@ -779,7 +824,7 @@ async function login(){if(SUPABASE_URL.includes('ВАШ')||SUPABASE_KEY.includes
 const r=await sb.auth.signInWithPassword({email:$('#l_e').value.trim(),password:$('#l_p').value});
 if(r.error){const m=r.error.message||'';STATUS=/invalid login/i.test(m)?'Неверный email или пароль':/not confirmed/i.test(m)?'Email пользователя не подтверждён в Supabase':isNet(r.error)?'Нет связи с базой. Для первого входа нужен интернет.':'Ошибка входа: '+m;render();return}
 STATUS='';await start(r.data.user)}
-async function start(u){USER=u;DB=true;
+async function start(u){USER=u;DB=true;ADMIN=false;BASE={objs:[],checks:[],photos:[],sinfo:[],reqs:[],notes:[],dacts:[]};OB=[];
 try{localStorage.setItem('pozh-user',JSON.stringify({id:u.id,email:u.email||''}))}catch(e){}
 v={t:'list',id:null,q:'',sys:'fire'};let cached=false;
 try{const c=await IDB.get('cache');if(c&&c.uid===u.id){BASE={objs:c.objs||[],checks:c.checks||[],photos:c.photos||[],sinfo:c.sinfo||[],reqs:c.reqs||[],notes:c.notes||[],dacts:c.dacts||[]};ADMIN=!!c.admin;cached=true}}catch(e){}
@@ -790,7 +835,7 @@ flush();initPush();if(foreign)setTimeout(()=>alert('На этом телефон
 async function logout(){await dropToken();try{await Promise.race([sb.auth.signOut(),new Promise(r=>setTimeout(r,3000))])}catch(e){}
 try{Object.keys(localStorage).filter(k=>k.indexOf('sb-')===0).forEach(k=>localStorage.removeItem(k));localStorage.removeItem('pozh-user');localStorage.removeItem('pozh-tech');localStorage.removeItem('pozh-dpref')}catch(e){}
 try{await IDB.set('cache',null)}catch(e){}
-USER=null;DB=null;ADMIN=false;BASE={objs:[],checks:[],photos:[],sinfo:[],reqs:[],notes:[],dacts:[]};S.dacts=[];S.objs=[];S.checks=[];S.photos=[];S.sinfo=[];S.reqs=[];S.notes=[];STATUS='';render()}
+USER=null;DB=null;ADMIN=false;S.tech='';BASE={objs:[],checks:[],photos:[],sinfo:[],reqs:[],notes:[],dacts:[]};S.dacts=[];S.objs=[];S.checks=[];S.photos=[];S.sinfo=[];S.reqs=[];S.notes=[];STATUS='';render()}
 render();
 (async()=>{let sess=null,err=null;
 try{const r=await sb.auth.getSession();sess=r.data.session;err=r.error}catch(e){err=e}
