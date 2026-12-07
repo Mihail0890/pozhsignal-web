@@ -1,6 +1,6 @@
 importScripts('web-config.js');
 try { importScripts('sw-fcm.js'); } catch (e) {}
-const CACHE = 'pozh-101rc2-2';
+const CACHE = 'pozh-06098579d93754918d8f1129c4925062a65ba946';
 const SHELL = ['./', 'index.html', 'supabase.js', 'xlsx.full.min.js', 'manifest.webmanifest', 'icon-192.png', 'icon-180.png', 'icon-512.png', 'web-config.js', 'push-config.js', 'native.js', 'web.js', 'sw-fcm.js'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
